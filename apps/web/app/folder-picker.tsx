@@ -1,56 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUp, ChevronRight, Copy, Folder, FolderOpen, Monitor, RefreshCw } from 'lucide-react'
+import {
+  ArrowUp,
+  ChevronRight,
+  HardDrive,
+  House,
+  Folder,
+  FolderOpen,
+  Monitor,
+  RefreshCw,
+} from 'lucide-react'
 import type { FolderItem, FolderRequest, FolderReply } from '../../../packages/core/folders'
 import type { Machine, Offer } from '../../../packages/core/hub'
-
-function DriveAccess({ name, refresh }: { name: string; refresh: () => void }) {
-  const [cmd, setCmd] = useState(true)
-  const [copied, setCopied] = useState('')
-  const command = cmd
-    ? 'node "%USERPROFILE%\\.wdhd\\worker\\worker.cjs" browse on'
-    : 'node "$HOME/.wdhd/worker/worker.cjs" browse on'
-  return (
-    <div className="wh-drive-access">
-      <strong>Browse drives without a popup</strong>
-      <small>
-        Run this once on {name} to let the owner browse local folder names. Only folders added to a project
-        are tracked.
-      </small>
-      <select
-        aria-label="Terminal on worker"
-        value={cmd ? 'cmd' : 'shell'}
-        onChange={(e) => {
-          setCmd(e.target.value === 'cmd')
-          setCopied('')
-        }}
-      >
-        <option value="cmd">Windows Command Prompt</option>
-        <option value="shell">PowerShell, macOS or Linux</option>
-      </select>
-      <code>{command}</code>
-      <div className="between wrap">
-        <button
-          type="button"
-          onClick={async () => {
-            try {
-              await navigator.clipboard.writeText(command)
-              setCopied('Copied')
-            } catch {
-              setCopied('Select the command above')
-            }
-          }}
-        >
-          <Copy />
-          {copied || 'Copy command'}
-        </button>
-        <button type="button" onClick={refresh}>
-          <RefreshCw />
-          Refresh drives
-        </button>
-      </div>
-    </div>
-  )
-}
 
 export function FolderPicker({
   machine,
@@ -73,16 +33,17 @@ export function FolderPicker({
   const [more, setMore] = useState(false)
   const [query, setQuery] = useState('')
   const [pending, setPending] = useState('')
+  const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState('')
   const mounted = useRef(false)
   const current = trail.at(-1)
   const blocked =
     machine.revoked || machine.local || machine.paused || machine.ack || Date.now() - machine.seen > 35000
   const supported = machine.version && machine.version !== 'desktop' && !/^0\.[012]\./.test(machine.version)
-  const legacyPicker = machine.version === '0.3.0'
+  const [access, setAccess] = useState<'ask' | 'off' | 'drives'>()
   const dialogActive = useRef(false)
   const [waiting, setWaiting] = useState(false)
-  const [refreshAfterPick, setRefreshAfterPick] = useState(false)
+  const [reloadRoots, setReloadRoots] = useState(false)
   const queue = useRef<Promise<unknown>>(Promise.resolve())
   function send(req: FolderRequest) {
     const next = queue.current.then(() => request(req))
@@ -95,18 +56,14 @@ export function FolderPicker({
     setPending(
       action === 'select'
         ? 'Selecting folder…'
-        : action === 'pick'
-          ? legacyPicker
-            ? 'Choose a folder in the desktop window on ' +
-              machine.name +
-              ' within 50 seconds. If it is behind another window, use the app switcher.'
-            : 'Opening picker…'
+        : action === 'request-access'
+          ? 'Requesting access…'
           : action === 'cancel'
             ? 'Cancelling…'
             : 'Loading folders…',
     )
     try {
-      if (action === 'pick') dialogActive.current = !legacyPicker
+      if (action === 'request-access') dialogActive.current = true
       const key = path.at(-1)?.key
       const r = await send(
         action === 'list'
@@ -119,15 +76,14 @@ export function FolderPicker({
       if (r.kind === 'picker') {
         dialogActive.current = r.state === 'waiting'
         setWaiting(r.state === 'waiting')
-        if (r.state === 'ready') setRefreshAfterPick(true)
+        if (r.state === 'ready') setReloadRoots(true)
         else if (r.state === 'denied' || r.state === 'unavailable')
-          setError('The computer could not open this location. See Enable drive browsing.')
+          setError('Drive access was not granted.')
       } else if (r.kind === 'error') {
         setError(
           {
             cancelled: 'Folder selection cancelled.',
-            unavailable:
-              'The worker did not respond. Close any old folder dialog on the computer and refresh.',
+            unavailable: 'Could not reach this computer. Try refreshing.',
             denied: 'This location is unavailable or protected. Choose another folder.',
             expired: 'Folder access changed. Open Locations to refresh.',
             busy: 'A folder request is already open. Try again in a moment.',
@@ -137,6 +93,10 @@ export function FolderPicker({
         const message = await onSelect(r.source)
         if (message) setError(message)
       } else {
+        if (!path.length) {
+          setAccess(r.access)
+          setLoaded(true)
+        }
         setItems((old) => (index ? [...old, ...r.items] : r.items))
         setTrail(path)
         setMore(r.more)
@@ -159,9 +119,9 @@ export function FolderPicker({
         void send({ action: 'cancel' }).catch(() => {})
       }
     }
-  }, [machine.id, blocked, !!supported])
+  }, [machine.id, machine.version, blocked, !!supported])
   useEffect(() => {
-    if (!waiting || blocked || pending || legacyPicker) return
+    if (!waiting || blocked || pending) return
     let live = true
     let timer: number
     async function check() {
@@ -174,9 +134,8 @@ export function FolderPicker({
         }
         dialogActive.current = false
         setWaiting(false)
-        if (r.kind === 'picker' && r.state === 'ready') setRefreshAfterPick(true)
-        else if (r.kind !== 'picker' || r.state !== 'cancelled')
-          setError('No folder was chosen. You can use the drive command instead.')
+        if (r.kind === 'picker' && r.state === 'ready') setReloadRoots(true)
+        else setError('Drive access was not granted.')
       } catch {
         if (live) {
           setWaiting(false)
@@ -189,12 +148,13 @@ export function FolderPicker({
       live = false
       window.clearTimeout(timer)
     }
-  }, [waiting, blocked, pending, legacyPicker])
+  }, [waiting, blocked, pending])
   useEffect(() => {
-    if (!refreshAfterPick || pending || blocked) return
-    setRefreshAfterPick(false)
+    if (!reloadRoots || pending || blocked) return
+    setReloadRoots(false)
     void load([])
-  }, [refreshAfterPick, pending, blocked])
+  }, [reloadRoots, pending, blocked])
+  const oldWorker = loaded && !access && !current && !items.length && !pending && !error
   const visible = items.filter((item) => item.label.toLowerCase().includes(query.trim().toLowerCase()))
   return (
     <div className="wh-folders">
@@ -211,50 +171,49 @@ export function FolderPicker({
       {blocked ? (
         <p role="status">Connect and resume this worker to browse its folders.</p>
       ) : !supported ? (
-        <p role="status">
-          Folder browsing requires standalone worker 0.3.0 or later. Installed workers check for updates
-          hourly.
-        </p>
+        <p role="status">This worker does not support folder browsing yet.</p>
       ) : (
         <>
-          <div className="wh-folder-nav">
-            <button
-              type="button"
-              className="icon"
-              title="Up one folder"
-              disabled={!current || !!pending}
-              onClick={() => void load(trail.slice(0, -1))}
-            >
-              <ArrowUp />
-            </button>
-            <div aria-label="Folder path">
-              <button type="button" className="plain" disabled={!!pending} onClick={() => void load([])}>
-                Locations
+          {(!!current || !!items.length || !!error) && (
+            <div className="wh-folder-nav">
+              <button
+                type="button"
+                className="icon"
+                title="Up one folder"
+                disabled={!current || !!pending}
+                onClick={() => void load(trail.slice(0, -1))}
+              >
+                <ArrowUp />
               </button>
-              {trail.map((item, i) => (
-                <span key={item.key}>
-                  <ChevronRight size={13} />
-                  <button
-                    type="button"
-                    className="plain"
-                    disabled={!!pending}
-                    onClick={() => void load(trail.slice(0, i + 1))}
-                  >
-                    {item.label}
-                  </button>
-                </span>
-              ))}
+              <div aria-label="Folder path">
+                <button type="button" className="plain" disabled={!!pending} onClick={() => void load([])}>
+                  Locations
+                </button>
+                {trail.map((item, i) => (
+                  <span key={item.key}>
+                    <ChevronRight size={13} />
+                    <button
+                      type="button"
+                      className="plain"
+                      disabled={!!pending}
+                      onClick={() => void load(trail.slice(0, i + 1))}
+                    >
+                      {item.label}
+                    </button>
+                  </span>
+                ))}
+              </div>
+              <button
+                type="button"
+                className="icon"
+                title="Refresh folders"
+                disabled={!!pending}
+                onClick={() => void load(trail)}
+              >
+                <RefreshCw />
+              </button>
             </div>
-            <button
-              type="button"
-              className="icon"
-              title="Refresh folders"
-              disabled={!!pending}
-              onClick={() => void load(trail)}
-            >
-              <RefreshCw />
-            </button>
-          </div>
+          )}
           {items.length > 5 && (
             <input
               type="search"
@@ -277,7 +236,13 @@ export function FolderPicker({
                 <>
                   {visible.map((item) => (
                     <button key={item.key} type="button" onClick={() => void load([...trail, item])}>
-                      <Folder />
+                      {!current && item.label === 'Home' ? (
+                        <House />
+                      ) : !current && (/^[A-Z]:$/i.test(item.label) || item.label === 'File system') ? (
+                        <HardDrive />
+                      ) : (
+                        <Folder />
+                      )}
                       <span>{item.label}</span>
                       <ChevronRight />
                     </button>
@@ -312,30 +277,42 @@ export function FolderPicker({
               <FolderOpen /> {tracking ? 'Add this folder' : 'Select this folder'}
             </button>
           )}
+          {oldWorker && (
+            <small role="status">
+              No folders shared yet. This view will refresh when {machine.name} updates automatically.
+            </small>
+          )}
+          {!current && !pending && access === 'off' && !items.length && (
+            <small role="status">Drive browsing is disabled on {machine.name}.</small>
+          )}
           {waiting ? (
-            <div className="wh-wait-picker">
-              <small role="status">Check the desktop on {machine.name} for the folder window.</small>
+            <div className="between wrap">
+              <small role="status">Waiting for approval on {machine.name}…</small>
               <button type="button" disabled={!!pending} onClick={() => void load([], 'cancel')}>
-                Cancel picker
+                Cancel
               </button>
             </div>
           ) : (
-            !current && (
-              <button type="button" disabled={!!pending} onClick={() => void load([], 'pick')}>
-                <FolderOpen /> Open folder picker on {machine.name}
-              </button>
+            !current &&
+            access === 'ask' &&
+            !pending && (
+              <>
+                {!items.length && (
+                  <small>
+                    Allow the dashboard to browse folder names on {machine.name}. Only folders you add to a
+                    project are tracked.
+                  </small>
+                )}
+                <button
+                  type="button"
+                  className={items.length ? 'plain' : 'primary'}
+                  onClick={() => void load([], 'request-access')}
+                >
+                  <HardDrive />{' '}
+                  {items.length ? 'Request drive access' : 'Request drive access on ' + machine.name}
+                </button>
+              </>
             )
-          )}
-          {!current && (
-            <details>
-              <summary>Enable drive browsing</summary>
-              <DriveAccess name={machine.name} refresh={() => void load([])} />
-            </details>
-          )}
-          {current && !tracking && (
-            <small>
-              Open a subfolder or select this folder. Tracking begins after you add it to a project.
-            </small>
           )}
         </>
       )}

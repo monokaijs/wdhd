@@ -72,7 +72,7 @@ export function RemoteDesk({ token }: { token: string }) {
 }
 
 const workerPackage =
-  'https://codeload.github.com/monokaijs/wdhd/tar.gz/dcdc0211fe9364152eea1a46962d4a65f3ac859f'
+  'https://codeload.github.com/monokaijs/wdhd/tar.gz/b5899f07102909cd209b3ddf81291cc9c37960ad'
 
 function PairCommand({ code }: { code: string }) {
   const [access, setAccess] = useState(' --browse')
@@ -108,7 +108,7 @@ function PairCommand({ code }: { code: string }) {
           ? 'The owner can browse directory names on this computer and select project folders. File contents stay local.'
           : access === ' --pick'
             ? 'A folder picker will open on this computer. You can browse inside the location you choose.'
-            : 'After pairing, use Browse folders to choose a location on the computer.'}
+            : 'You can request access later from the dashboard.'}
       </small>
       <code>{command}</code>
       <button
@@ -494,7 +494,7 @@ export function Hub() {
         [u.title, u.name, u.text].some((v) => v.toLowerCase().includes(filter.toLowerCase())),
     )
   const browse = (device: string, request: FolderRequest) =>
-    api('owner/browse', token, { device, request }, request.action === 'pick' ? 62000 : 12500)
+    api('owner/browse', token, { device, request }, 12500)
   const browsingMachine = machines.find((m) => m.id === target)
   const paired = modal === 'invite' && machines.find((m) => m.id === target)
   const shareProject = data.projects.find((p) => p.id === target)

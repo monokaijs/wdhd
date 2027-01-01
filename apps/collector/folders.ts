@@ -80,6 +80,46 @@ export function allowLocation(store: Storage, home: string, input: string) {
   store.put('locations', [root, ...saved.filter((item) => item !== root)])
 }
 
+// Existing installations can opt in once, on the computer that owns the folders.
+// The question is fixed locally. No hub-provided text or paths enter the dialog.
+async function confirmDrives(signal: AbortSignal) {
+  const message =
+    'Allow the paired WDHD owner to browse folder names across local drives and choose folders to track? This permission stays on until disabled on this computer.'
+  const opts = { encoding: 'utf8' as const, signal, timeout: 90000 }
+  if (process.platform === 'win32') {
+    const script = `Add-Type -AssemblyName System.Windows.Forms
+$result = [System.Windows.Forms.MessageBox]::Show('${message}', 'WDHD folder access', 'YesNo', 'Question', 'Button2', 'DefaultDesktopOnly')
+[Console]::WriteLine($result)`
+    return (
+      (await run('powershell.exe', ['-NoProfile', '-STA', '-Command', script], opts)).stdout.trim() ===
+      'Yes'
+    )
+  }
+  if (process.platform === 'darwin') {
+    const script = `activate
+return button returned of (display dialog "${message}" with title "WDHD folder access" buttons {"Deny", "Allow"} default button "Deny")`
+    return (await run('/usr/bin/osascript', ['-e', script], opts)).stdout.trim() === 'Allow'
+  }
+  try {
+    await run(
+      'zenity',
+      ['--question', '--default-cancel', '--title=WDHD folder access', '--text', message],
+      opts,
+    )
+    return true
+  } catch (e: any) {
+    if (e.code === 1) return false
+    if (e.code !== 'ENOENT') throw e
+    try {
+      await run('kdialog', ['--yesno', message, '--defaultno'], opts)
+      return true
+    } catch (err: any) {
+      if (err.code === 1) return false
+      throw err
+    }
+  }
+}
+
 async function drives() {
   const roots = [await realpath(homedir())]
   if (process.platform !== 'win32') return [...roots, '/']
@@ -110,31 +150,36 @@ export class FolderBrowser {
     private home: string,
     private secret: string,
     private pick = pickLocation,
+    private confirm = confirmDrives,
   ) {}
-  private openPicker(signal: AbortSignal) {
+  private async openPicker(signal: AbortSignal, access = false) {
     if (this.dialog) return
+    if (access && this.store.get('browseDrives') !== undefined) {
+      this.state = this.store.get('browseDrives') ? 'ready' : 'denied'
+      return
+    }
     const dialog = (this.dialog = new AbortController())
     const cancel = AbortSignal.any([signal, dialog.signal, AbortSignal.timeout(91000)])
     this.state = 'waiting'
-    void this.pick(cancel)
-      .then((dir) => {
-        if (cancel.aborted || !dir) {
-          this.state = 'cancelled'
+    try {
+      const choice = await (access ? this.confirm(cancel) : this.pick(cancel))
+      if (cancel.aborted || !choice) {
+        this.state = 'cancelled'
+        return
+      }
+      if (choice === true) {
+        if (this.store.get('browseDrives') === false) {
+          this.state = 'denied'
           return
         }
-        try {
-          allowLocation(this.store, this.home, dir)
-          this.state = 'ready'
-        } catch {
-          this.state = 'denied'
-        }
-      })
-      .catch(() => {
-        this.state = dialog.signal.aborted || signal.aborted ? 'cancelled' : 'unavailable'
-      })
-      .finally(() => {
-        this.dialog = undefined
-      })
+        this.store.put('browseDrives', true)
+      } else allowLocation(this.store, this.home, choice)
+      this.state = 'ready'
+    } catch {
+      this.state = dialog.signal.aborted || signal.aborted ? 'cancelled' : 'unavailable'
+    } finally {
+      this.dialog = undefined
+    }
   }
   private entry(dir: string, label: string): FolderItem | undefined {
     if (!offer.shape.label.safeParse(label).success || contains(this.home, dir)) return
@@ -151,8 +196,14 @@ export class FolderBrowser {
     try {
       signal.throwIfAborted()
       // A native dialog can outlive several hub requests. Never block the folder relay on it.
-      if (req.action === 'pick' || req.action === 'status' || req.action === 'cancel') {
-        if (req.action === 'pick') this.openPicker(signal)
+      if (
+        req.action === 'request-access' ||
+        req.action === 'pick' ||
+        req.action === 'status' ||
+        req.action === 'cancel'
+      ) {
+        if (req.action === 'request-access') void this.openPicker(signal, true)
+        if (req.action === 'pick') void this.openPicker(signal)
         if (req.action === 'cancel') {
           this.dialog?.abort()
           this.state = 'cancelled'
@@ -164,7 +215,8 @@ export class FolderBrowser {
         ...(this.store.get('locations') || []),
         ...approved.filter((a) => a.type !== 'repo').map((a) => a.value),
       ]
-      const whole = !!this.store.get('browseDrives')
+      const policy = this.store.get('browseDrives')
+      const whole = policy === true
       const permissions = JSON.stringify([allowed, whole])
       if (permissions !== this.permissions || (whole && req.action === 'list' && !req.key && !req.page)) {
         this.roots = [...new Set([...allowed, ...(whole ? await drives() : [])])]
@@ -183,7 +235,12 @@ export class FolderBrowser {
           const item = this.entry(dir, label)
           if (item) items.push(item)
         }
-        return { kind: 'list', items, more: this.roots.length > offset + 250 }
+        return {
+          kind: 'list',
+          items,
+          more: this.roots.length > offset + 250,
+          access: whole ? 'drives' : policy === false ? 'off' : 'ask',
+        }
       }
       const dir = this.paths.get(req.key)
       if (!dir || !this.roots.some((root) => contains(root, dir)))

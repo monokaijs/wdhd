@@ -29,7 +29,9 @@ Under **Projects → Sources**, open a folder and choose **Add this folder**. If
 
 ### Browse a worker's folders
 
-**Workers → Browse folders** also lets you select a folder before creating a project. To grant another location, open **Locations** and choose **Open folder picker**. The window appears on the worker computer. Worker 0.3.0 waits up to 50 seconds for a choice. On 0.3.1 and later you can still navigate existing folders or use **Cancel picker** while it is open. If no window appears, expand **Enable drive browsing** and copy the command for your terminal. Run it on the worker, then choose **Refresh drives**. This enables drive-wide folder browsing. That computer must have an interactive desktop session. On Linux the picker uses Zenity or KDialog. On a headless computer, run `node "$HOME/.wdhd/worker/worker.cjs" browse "/path/to/workspace"` there instead.
+Use **Workers → Browse folders** to navigate drives, Home and shared folders directly in the dashboard. Choose **Select this folder** to make a source available, or use **Projects → Sources** to add it to a project directly.
+
+If an older installation has no locations available, version 0.3.2 and later supports **Request drive access**. Approve once on that computer to allow the owner dashboard to browse folder names on local drives. Denying the request leaves existing permissions unchanged. A local `browse off` blocks these requests. The dashboard automatically reloads the list after a worker upgrade or approval. On headless workers, use the default installation command to grant access or limit access to one workspace with `--workspace "PATH"` in place of `--browse`.
 
 The private owner dashboard receives directory names for the levels you visit. It does not list files or follow symbolic links. It skips hidden, protected and common build directories. Selecting a folder saves its name in the owner catalog. The client report does not include the catalog or directory listings. Keep the computer online and unpaused. The hub relays requests in memory, so the browser and worker need to reach the same hub process.
 

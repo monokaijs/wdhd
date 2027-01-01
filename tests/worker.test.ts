@@ -88,6 +88,7 @@ test('browsing requires a local grant, rejects path injection and never lists fi
     kind: 'list',
     items: [],
     more: false,
+    access: 'ask',
   })
   assert.deepEqual(await picker.handle({ action: 'pick' }, signal), { kind: 'picker', state: 'waiting' })
   assert.deepEqual(await picker.handle({ action: 'status' }, signal), { kind: 'picker', state: 'ready' })
@@ -159,3 +160,44 @@ test(
     assert.deepEqual(db.get('locations'), [first])
   },
 )
+
+test('drive browsing needs one local approval and respects a local opt-out', async (t) => {
+  const { FolderBrowser } = await import('../apps/collector/folders')
+  const db = new Storage(':memory:', randomBytes(32))
+  t.after(() => db.db.close())
+  let prompts = 0
+  const browser = new FolderBrowser(
+    db,
+    join(tmpdir(), 'wdhd-test-profile'),
+    'test',
+    undefined,
+    async () => ++prompts === 2,
+  )
+  const signal = new AbortController().signal
+  const request = () => browser.handle({ action: 'request-access' }, signal)
+  await request()
+  assert.deepEqual(await browser.handle({ action: 'status' }, signal), {
+    kind: 'picker',
+    state: 'cancelled',
+  })
+  assert.equal(db.get('browseDrives'), undefined)
+  await request()
+  assert.deepEqual(await browser.handle({ action: 'status' }, signal), { kind: 'picker', state: 'ready' })
+  assert.equal(db.get('browseDrives'), true)
+  const roots = await browser.handle({ action: 'list' }, signal)
+  assert(roots.kind === 'list' && roots.access === 'drives' && roots.items.length >= 2)
+  await request()
+  db.put('browseDrives', false)
+  assert.deepEqual(await request(), { kind: 'picker', state: 'denied' })
+  assert.equal(prompts, 2)
+  assert.deepEqual(await browser.handle({ action: 'list' }, signal), {
+    kind: 'list',
+    access: 'off',
+    more: false,
+    items: [],
+  })
+  assert.deepEqual(await browser.handle({ action: 'list', key: roots.items[0].key }, signal), {
+    kind: 'error',
+    error: 'expired',
+  })
+})
