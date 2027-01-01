@@ -63207,7 +63207,7 @@ var import_node_path4 = require("node:path");
 
 // apps/collector/worker-release.json
 var worker_release_default = {
-  version: "0.2.0",
+  version: "0.2.1",
   publicKey: "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAKCk4Ux+I6ug0zJyyHAZmxstq+qy5y2b8pKMP5/Txw70=\n-----END PUBLIC KEY-----\n"
 };
 
@@ -65883,13 +65883,14 @@ var projects = external_exports.array(
     exclude: external_exports.string()
   })
 );
-async function configure(store, file2, server, interactive, background = false) {
+async function configure(store, file2, server, interactive, background = false, code, workspace) {
   let c = store.get("connection");
   if ((c || (0, import_node_fs8.existsSync)(file2)) && (!interactive || !c || c.server !== server || c.revoked))
     throw Error("This folder already has a worker. Use a new WDHD_HOME for another pairing.");
-  const terminal = (0, import_promises5.createInterface)({ input: process.stdin, output: process.stdout });
-  const lines = terminal[Symbol.asyncIterator]();
+  const terminal = code ? void 0 : (0, import_promises5.createInterface)({ input: process.stdin, output: process.stdout });
+  const lines = terminal?.[Symbol.asyncIterator]();
   async function ask(prompt) {
+    if (!lines) throw Error("Unexpected interactive prompt");
     process.stdout.write(prompt);
     const line = await lines.next();
     if (line.done) throw Error("Setup interrupted. Run the command again to continue.");
@@ -65898,7 +65899,7 @@ async function configure(store, file2, server, interactive, background = false) 
   try {
     if (!c) {
       console.log("Pairing with " + server);
-      c = await pair(server, await ask("One-time pairing code: "));
+      c = await pair(server, code ?? await ask("One-time pairing code: "));
       store.put("connection", c);
     }
     if (!(0, import_node_fs8.existsSync)(file2)) {
@@ -65913,6 +65914,17 @@ async function configure(store, file2, server, interactive, background = false) 
       (0, import_node_fs8.writeFileSync)(file2, JSON.stringify(template, null, 2), { flag: "wx", mode: 384 });
     }
     if (background) {
+      if (code) {
+        if (!store.get("approvals")) store.put("approvals", []);
+        if (workspace) {
+          try {
+            approve(store, import_node_path10.default.dirname(file2), "workspace", workspace);
+          } catch {
+            console.warn("Workspace unavailable. You can approve a folder later under Projects \u2192 Sources.");
+          }
+        }
+        return;
+      }
       if (!store.get("approvals")) {
         console.log(
           "Choose a workspace whose immediate folder names can appear in your private hub. Only folders you attach in Projects will be monitored."
@@ -65975,7 +65987,7 @@ async function configure(store, file2, server, interactive, background = false) 
       throw Error("No folders selected. Run the command again to choose folders.");
     (0, import_node_fs8.writeFileSync)(file2, JSON.stringify(config2, null, 2));
   } finally {
-    terminal.close();
+    terminal?.close();
   }
 }
 async function main() {
@@ -66044,7 +66056,10 @@ async function main() {
       console.log(
         "Installing WDHD for this user with background monitoring, login startup and signed automatic updates."
       );
-    await configure(store, file2, process.argv[3], cmd !== "pair", cmd === "install");
+    const code = cmd === "install" ? process.argv[4] : void 0;
+    if (code !== void 0 && (!/^[a-f0-9]{20}$/.test(code) || process.argv.length !== 5 && !(process.argv.length === 7 && process.argv[5] === "--workspace" && process.argv[6])))
+      throw Error("Copy a fresh install command from Workers \u2192 Pair computer.");
+    await configure(store, file2, process.argv[3], cmd !== "pair", cmd === "install", code, process.argv[6]);
     if (cmd === "install") {
       store.db.close();
       return install(folder);
