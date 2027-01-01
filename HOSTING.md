@@ -34,17 +34,15 @@ Worker pairing and the older owner-key sync under AI & server are separate modes
 
 ### Standalone worker
 
-Download the single-file connector from **Workers → Download worker**, or use the supplied wdhd-worker.cjs. It needs Node 22.16 or later. No local package installation or desktop UI is required. Install Git for local Git history. Run the following from the download directory.
+Use **Workers → Pair computer → Generate code**. On the computer you want to connect, use **Copy command** and run it in Terminal or PowerShell with Node.js 22.16+ and npm installed. The command uses npx to fetch a specific worker build from GitHub. Git is optional for local Git history.
 
-```sh
-node wdhd-worker.cjs pair https://work.example.com
-```
+1. Enter the one-time code when prompted. Keep it out of commands and shell history.
+2. Enter each project's local folder and the earliest date to include. Press Enter at the folder prompt to skip a project or at the date prompt to start today. The worker starts after you select at least one folder.
+3. Use the same command to restart with the saved profile. If you skipped all projects or interrupted setup, rerun it to finish choosing folders.
 
-Enter the code at the terminal prompt. Open the generated ~/.wdhd/worker/projects.json on this machine. For each project you want to track, set root to an absolute path and start to a date such as 2026-10-01. Leave unused roots empty. On Windows forward slashes work in JSON. Optionally set identities to comma-separated author emails or names, and exclude to comma-separated substrings to skip. Keep the supplied IDs. Review your choices before starting.
+To change the settings, stop the worker and edit `~/.wdhd/worker/projects.json`. Each `root` is an absolute path and `start` is a date such as `2026-10-01`. Leave unused roots empty. On Windows forward slashes work in JSON. Optionally set `identities` to comma-separated author emails or names and `exclude` to comma-separated substrings to skip. Keep the supplied IDs.
 
-```sh
-node wdhd-worker.cjs start
-```
+If GitHub is unavailable, use **Workers → Other ways to connect → Download worker** and run `node wdhd-worker.cjs setup https://work.example.com` with your own hub origin. To review exclusions before collection, use `node wdhd-worker.cjs pair https://work.example.com`, edit the generated settings, then run `node wdhd-worker.cjs start`.
 
 Keep the process running while working. In an interactive terminal type pause or resume and press Enter. Ctrl+C exits. The default profile also accepts local editor, shell and Codex signals through the optional helpers. Use one collector per OS user. The standalone worker monitors file changes, local history and installed helper signals. It does not sample system idle time, run model inference or fetch hosted Git APIs. Use the desktop worker for those features.
 

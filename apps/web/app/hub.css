@@ -139,6 +139,24 @@
   border-radius: 10px;
   font-size: 13px;
 }
+.wh-pair {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding-block: 14px;
+  border-block: 1px solid var(--line);
+  margin-bottom: 12px;
+}
+.hub-result .wh-pair {
+  margin: 0;
+}
+.wh-pair code {
+  user-select: all;
+}
+.wh-pair small {
+  color: var(--muted);
+  line-height: 1.5;
+}
 .hub .desk-qr {
   max-width: 100%;
   margin: auto;

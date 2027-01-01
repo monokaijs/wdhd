@@ -51,9 +51,26 @@ The macOS jobs sign Node and the application with hardened runtime, send the bun
 - **Mac** — download the arm64 ZIP for Apple Silicon or x64 ZIP for Intel. Extract WDHD and move it into Applications. The .app.tar.gz files are the OTA payloads.
 - **Windows** — run the x64 setup executable. Without Authenticode, Windows can warn about an unknown publisher.
 - **Desktop OTA** — the tray menu offers **Check for updates…**. Release builds check after 30 seconds and every 12 hours. By default, WDHD asks before downloading and restarting. Check **Install updates automatically** to allow unattended updates and restarts. Development builds have no feed or trusted key. Install a release build once to enroll. Test with two successive versions on both operating systems.
-- **Server and worker** — extract WDHD-server.zip and follow [HOSTING.md](HOSTING.md). The Docker build runs in CI. The deployment archive contains build sources, not a registry image. Update the standalone worker by stopping it, replacing wdhd-worker.cjs and starting it again with the same profile.
+- **Server and worker** — extract WDHD-server.zip and follow [HOSTING.md](HOSTING.md). The Docker build runs in CI. The deployment archive contains build sources, not a registry image. To update a standalone worker, stop it and run the new command from Workers with the same profile. For a manual installation, replace wdhd-worker.cjs and restart.
 - **Integrations** — WDHD-integrations.zip contains the editor extension, shell hooks and Slack manifest. Follow README.md in that archive.
 
 Use SHA256SUMS to check downloads. Desktop OTA verifies the Tauri signature automatically. Build credentials stay on the release runners. A normal update check sends no project details to GitHub.
 
 See the [Tauri updater guide](https://v2.tauri.app/plugin/updater/) and [macOS signing guide](https://v2.tauri.app/distribute/sign/macos/) for key and certificate setup.
+
+## Update the GitHub pairing command
+
+The hub pins the standalone package to a commit on the `worker-dist` branch. Updating the desktop release does not change that pin. To publish a new worker build, start in a clean checkout of the main branch with dependencies installed and tests passing.
+
+```sh
+git clone --single-branch --branch worker-dist https://github.com/monokaijs/wdhd.git out/worker-package
+node scripts/worker.mjs --package
+git -C out/worker-package add package.json wdhd-worker.cjs
+git -C out/worker-package update-index --chmod=+x wdhd-worker.cjs
+git -C out/worker-package diff --cached --stat
+git -C out/worker-package commit -m "Update standalone worker"
+git -C out/worker-package push origin worker-dist
+git -C out/worker-package rev-parse HEAD
+```
+
+Replace the commit in `workerPackage` in `apps/web/app/hub.tsx` with the printed SHA. Build the hub and worker, then run the integration suite with `WDHD_TEST_DB`, `BROWSER_TEST=1` and `WDHD_TEST_PACKAGE` set to the new package URL. The package test uses a temporary profile and npm cache. Deploy the updated hub after the tests pass.

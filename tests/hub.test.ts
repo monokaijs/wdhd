@@ -216,6 +216,71 @@ test(
       }
       assert.ok((await get()).updates.length)
       assert.ok(!JSON.stringify(await get()).includes('local private information'))
+
+      const profile = join(folder, 'cli')
+      const projectDir = join(folder, 'My Project')
+      mkdirSync(projectDir)
+      function setup(origin = url, home = profile) {
+        if (process.env.WDHD_TEST_PACKAGE)
+          assert.match(
+            process.env.WDHD_TEST_PACKAGE,
+            /^https:\/\/codeload\.github\.com\/monokaijs\/wdhd\/tar\.gz\/[a-f0-9]{40}$/,
+          )
+        const command = process.env.WDHD_TEST_PACKAGE
+          ? ['npx', '--yes', process.env.WDHD_TEST_PACKAGE]
+          : [process.execPath, join(process.cwd(), 'out/wdhd-worker.cjs')]
+        const child = spawn(command[0], [...command.slice(1), 'setup', origin], {
+          cwd: folder,
+          detached: true,
+          env: { ...env, WDHD_HOME: home, npm_config_cache: join(folder, 'cache') },
+          stdio: ['pipe', 'pipe', 'pipe'],
+        })
+        let output = ''
+        child.stdout.on('data', (chunk) => (output += chunk))
+        child.stderr.on('data', (chunk) => (output += chunk))
+        const stop = () => {
+          if (child.exitCode !== null || child.signalCode) return
+          if (process.platform === 'win32') child.kill()
+          else process.kill(-child.pid!, 'SIGTERM')
+        }
+        t.after(stop)
+        const exit = once(child, 'exit')
+        return { child, output: () => output, exit, stop }
+      }
+      const cliCode = await invite('Quick setup')
+      for (const input of [
+        cliCode + '\n' + profile + '\n"' + projectDir + '"\n2099-12-31\n2024-01-01\n',
+        '',
+      ]) {
+        const run = setup()
+        run.child.stdin.end(input)
+        for (
+          let i = 0;
+          i < 100 && run.child.exitCode === null && !run.output().includes('Worker connected');
+          i++
+        )
+          await wait(100)
+        assert.match(run.output(), /Worker connected/)
+        assert.ok(!run.output().includes(cliCode))
+        if (input) {
+          assert.match(run.output(), /separate from the worker profile/)
+          assert.match(run.output(), /earlier date/)
+        } else assert.doesNotMatch(run.output(), /One-time pairing code|project folder:/)
+        run.stop()
+        await run.exit
+      }
+      const skipped = setup(url, join(folder, 'skipped'))
+      skipped.child.stdin.end((await invite('Skip folders')) + '\n\n')
+      assert.equal((await skipped.exit)[0], 1)
+      assert.match(skipped.output(), /No folders selected/)
+      const wrong = setup('https://other.example')
+      wrong.child.stdin.end()
+      assert.equal((await wrong.exit)[0], 1)
+      assert.match(wrong.output(), /already has a worker/)
+      const [mapping] = JSON.parse(readFileSync(join(profile, 'projects.json'), 'utf8'))
+      assert.equal(mapping.root, projectDir)
+      assert.equal(mapping.start, '2024-01-01')
+      assert.ok((await hub()).machines.some((v: any) => v.name === 'Quick setup' && v.seen > 0))
     }
     const liveAt = Date.now()
     const title = 'Review checkout flow'
@@ -286,7 +351,18 @@ test(
       await page.getByLabel('Computer name').fill('New browser worker')
       await page.getByLabel(p.name).check()
       await page.getByText('Generate code').click()
-      await page.getByText('Copy', { exact: true }).waitFor()
+      const dialog = page.getByRole('dialog')
+      await dialog.getByText('Copy code', { exact: true }).waitFor()
+      const command = await dialog.locator('.wh-pair code').innerText()
+      assert.match(
+        command,
+        /^npx --yes https:\/\/codeload\.github\.com\/monokaijs\/wdhd\/tar\.gz\/[a-f0-9]{40} setup http:\/\/127\.0\.0\.1:18791$/,
+      )
+      assert.ok(!command.includes(await dialog.locator('.hub-result > code').innerText()))
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+      await dialog.getByRole('button', { name: 'Copy command' }).click()
+      await dialog.getByText('Copied', { exact: true }).waitFor()
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), command)
       await page.getByTitle('Close', { exact: true }).click()
       await page.setViewportSize({ width: 820, height: 1180 })
       await page.getByText('Manual work', { exact: true }).first().click()

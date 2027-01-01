@@ -1,11 +1,33 @@
 import { build } from 'esbuild'
-import { chmodSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
 await build({
   entryPoints: ['apps/collector/worker.ts'],
   platform: 'node',
   target: 'node22',
   format: 'cjs',
   bundle: true,
+  banner: { js: '#!/usr/bin/env node' },
   outfile: 'out/wdhd-worker.cjs',
 })
 chmodSync('out/wdhd-worker.cjs', 0o600)
+
+if (process.argv.includes('--package')) {
+  const dir = 'out/worker-package'
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  copyFileSync('out/wdhd-worker.cjs', dir + '/wdhd-worker.cjs')
+  writeFileSync(
+    dir + '/package.json',
+    JSON.stringify(
+      {
+        name: 'wdhd-worker',
+        version: '0.1.0',
+        private: true,
+        engines: { node: '>=22.16' },
+        bin: { 'wdhd-worker': './wdhd-worker.cjs' },
+      },
+      null,
+      2,
+    ) + '\n',
+    { mode: 0o600 },
+  )
+}

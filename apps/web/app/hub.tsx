@@ -67,6 +67,44 @@ export function RemoteDesk({ token }: { token: string }) {
   return <Desk read={() => api('display', token)} />
 }
 
+const workerPackage =
+  'https://codeload.github.com/monokaijs/wdhd/tar.gz/3e3177bfe9d0502c39c30bb90d709789ecc1eff5'
+
+function PairCommand() {
+  const [status, setStatus] = useState('')
+  const origin = location.origin
+  if (!/^https:\/\/[a-z0-9.:[\]-]+$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin))
+    return <p>Open the hub over HTTPS to pair a worker.</p>
+  const command = `npx --yes ${workerPackage} setup ${origin}`
+  return (
+    <div className="wh-pair">
+      <div className="between wrap">
+        <strong>Run in Terminal or PowerShell</strong>
+        <button
+          type="button"
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(command)
+              setStatus('Copied')
+            } catch {
+              setStatus('Select the command to copy it')
+            }
+          }}
+        >
+          {status === 'Copied' ? <Check /> : <Copy />}
+          {status || 'Copy command'}
+        </button>
+      </div>
+      <code>{command}</code>
+      <small>
+        Requires Node.js 22.16+ with npm. This downloads the worker from GitHub. Paste your code when
+        prompted, then choose folders and start dates. Keep the terminal open. Run the same command to
+        reconnect.
+      </small>
+    </div>
+  )
+}
+
 export function Hub() {
   const [device, scope] = useState('')
   const [data, set] = useState<HubData>(),
@@ -612,11 +650,7 @@ export function Hub() {
           <div className="between wrap">
             <h3>Computers</h3>
             <div className="row wrap">
-              <button onClick={download}>
-                <Download />
-                Download worker
-              </button>
-              <button onClick={() => open(projects.length ? 'invite' : 'project')}>
+              <button className="primary" onClick={() => open(projects.length ? 'invite' : 'project')}>
                 <Plus />
                 {projects.length ? 'Pair computer' : 'New project'}
               </button>
@@ -625,18 +659,18 @@ export function Hub() {
           <p>
             Workers check in every 10 seconds. A local privacy pause can only be cleared on the computer.
           </p>
+          <PairCommand />
           <details>
-            <summary>How to connect a computer</summary>
+            <summary>Other ways to connect</summary>
             <p>
-              Pair the desktop app from Worker, or download the standalone worker and install Node 22.16 or
-              later. Choose Pair computer and select its projects.
+              Enter your code in the desktop app under Worker, or download the standalone file and run it
+              with Node.js 22.16+.
             </p>
-            <code>node wdhd-worker.cjs pair {location.origin}</code>
-            <p>
-              Paste the code at the prompt. Set the local folders and start dates in the generated
-              projects.json, then run the worker.
-            </p>
-            <code>node wdhd-worker.cjs start</code>
+            <button onClick={download}>
+              <Download />
+              Download worker
+            </button>
+            <code>node wdhd-worker.cjs setup {location.origin}</code>
           </details>
           {!machines.length && (
             <div className="wh-empty">
@@ -769,10 +803,10 @@ export function Hub() {
             {result ? (
               <div className="hub-result">
                 {modal === 'invite' ? (
-                  <p>
-                    Enter the one-time code in WDHD under Worker or in the standalone connector. It expires
-                    in 10 minutes.
-                  </p>
+                  <>
+                    <PairCommand />
+                    <strong>One-time pairing code · expires in 10 minutes</strong>
+                  </>
                 ) : (
                   <div className="desk-qr">
                     <QRCodeSVG value={result} size={200} marginSize={4} />
@@ -790,7 +824,7 @@ export function Hub() {
                   }}
                 >
                   {copied ? <Check /> : <Copy />}
-                  {copied ? 'Copied' : 'Copy'}
+                  {copied ? 'Copied' : modal === 'invite' ? 'Copy code' : 'Copy'}
                 </button>
               </div>
             ) : (
