@@ -40935,7 +40935,7 @@ ${body}`);
 // apps/collector/worker.ts
 var import_node_crypto7 = require("node:crypto");
 var import_promises7 = require("node:readline/promises");
-var import_node_fs8 = require("node:fs");
+var import_node_fs9 = require("node:fs");
 var import_node_path11 = __toESM(require("node:path"), 1);
 var import_node_os5 = require("node:os");
 var import_fastify = __toESM(require_fastify(), 1);
@@ -63196,6 +63196,7 @@ var import_node_path4 = __toESM(require("node:path"), 1);
 var import_node_os3 = require("node:os");
 var import_node_child_process2 = require("node:child_process");
 var import_node_util2 = require("node:util");
+var import_node_fs4 = require("node:fs");
 var import_promises = require("node:fs/promises");
 var import_node_crypto4 = require("node:crypto");
 var import_promises2 = require("node:timers/promises");
@@ -63210,12 +63211,16 @@ var folderRequest = external_exports.discriminatedUnion("action", [
     page: external_exports.number().int().min(0).max(1e4).optional()
   }).strict(),
   external_exports.object({ action: external_exports.literal("select"), key }).strict(),
-  external_exports.object({ action: external_exports.literal("pick") }).strict()
+  external_exports.object({ action: external_exports.literal("pick") }).strict(),
+  external_exports.object({ action: external_exports.literal("cancel") }).strict(),
+  external_exports.object({ action: external_exports.literal("status") }).strict()
 ]);
 var folderJob = external_exports.object({ id: external_exports.string().uuid(), request: folderRequest });
+var pickerState = external_exports.enum(["waiting", "cancelled", "ready", "unavailable", "denied"]);
 var folderReply = external_exports.discriminatedUnion("kind", [
   external_exports.object({ kind: external_exports.literal("list"), items: external_exports.array(item).max(250), more: external_exports.boolean() }),
   external_exports.object({ kind: external_exports.literal("selected"), source: offer }),
+  external_exports.object({ kind: external_exports.literal("picker"), state: pickerState }),
   external_exports.object({
     kind: external_exports.literal("error"),
     error: external_exports.enum(["cancelled", "unavailable", "denied", "expired", "busy"])
@@ -63226,7 +63231,7 @@ var folderAnswer = external_exports.object({ id: external_exports.string().uuid(
 // apps/collector/folders.ts
 var run2 = (0, import_node_util2.promisify)(import_node_child_process2.execFile);
 async function pickLocation(signal) {
-  const opts = { encoding: "utf8", timeout: 5e4, windowsHide: true, signal };
+  const opts = { encoding: "utf8", timeout: 9e4, signal };
   let result;
   if (process.platform === "win32") {
     const script = `Add-Type -AssemblyName System.Windows.Forms
@@ -63234,8 +63239,18 @@ async function pickLocation(signal) {
 $d = New-Object System.Windows.Forms.FolderBrowserDialog
 $d.Description = 'WDHD: Allow the owner dashboard to browse and select project folders inside this location'
 $d.ShowNewFolderButton = $false
-if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::WriteLine($d.SelectedPath) }
-$d.Dispose()`;
+$owner = New-Object System.Windows.Forms.Form
+$owner.Text = 'WDHD \u2014 Choose a project location'
+$owner.StartPosition = 'CenterScreen'
+$owner.TopMost = $true
+try {
+  $owner.Show()
+  $owner.Activate()
+  if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::WriteLine($d.SelectedPath) }
+} finally {
+  $d.Dispose()
+  $owner.Dispose()
+}`;
     result = (await run2("powershell.exe", ["-NoProfile", "-STA", "-Command", script], opts)).stdout;
   } else if (process.platform === "darwin") {
     result = (await run2(
@@ -63264,20 +63279,27 @@ end try`
   return value && import_node_path4.default.isAbsolute(value) ? import_node_path4.default.normalize(value) : void 0;
 }
 function allowLocation(store, home, input2) {
-  const root = canonical(input2);
-  if (contains(root, canonical((0, import_node_os3.homedir)())) || contains(root, canonical(home)) || contains(canonical(home), root))
-    throw Error("Choose a project directory outside the worker profile.");
-  store.put("locations", [.../* @__PURE__ */ new Set([...store.get("locations") || [], root])]);
+  const root = import_node_fs4.realpathSync.native(input2);
+  if (!(0, import_node_fs4.statSync)(root).isDirectory() || contains(canonical(home), root))
+    throw Error("Choose a directory outside the worker profile.");
+  const saved = store.get("locations") || [];
+  store.put("locations", [root, ...saved.filter((item2) => item2 !== root)]);
 }
 async function drives() {
   const roots = [await (0, import_promises.realpath)((0, import_node_os3.homedir)())];
   if (process.platform !== "win32") return [...roots, "/"];
   const script = '[System.IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady -and $_.DriveType -in @("Fixed","Removable") } | ForEach-Object { $_.Name }';
   const result = await run2("powershell.exe", ["-NoProfile", "-Command", script], {
-    timeout: 6e3,
+    timeout: 4500,
     windowsHide: true
-  });
-  return [...roots, ...result.stdout.split(/\r?\n/).filter((v) => /^[A-Z]:\\$/i.test(v))];
+  }).catch(() => ({ stdout: "" }));
+  return [
+    .../* @__PURE__ */ new Set([
+      ...roots,
+      import_node_path4.default.parse(roots[0]).root,
+      ...result.stdout.split(/\r?\n/).filter((v) => /^[A-Z]:\\$/i.test(v))
+    ])
+  ];
 }
 var FolderBrowser = class {
   constructor(store, home, secret, pick2 = pickLocation) {
@@ -63290,9 +63312,33 @@ var FolderBrowser = class {
   home;
   secret;
   pick;
+  dialog;
+  state = "cancelled";
   paths = /* @__PURE__ */ new Map();
   roots = [];
   permissions = "";
+  openPicker(signal) {
+    if (this.dialog) return;
+    const dialog = this.dialog = new AbortController();
+    const cancel = AbortSignal.any([signal, dialog.signal, AbortSignal.timeout(91e3)]);
+    this.state = "waiting";
+    void this.pick(cancel).then((dir) => {
+      if (cancel.aborted || !dir) {
+        this.state = "cancelled";
+        return;
+      }
+      try {
+        allowLocation(this.store, this.home, dir);
+        this.state = "ready";
+      } catch {
+        this.state = "denied";
+      }
+    }).catch(() => {
+      this.state = dialog.signal.aborted || signal.aborted ? "cancelled" : "unavailable";
+    }).finally(() => {
+      this.dialog = void 0;
+    });
+  }
   entry(dir, label2) {
     if (!offer.shape.label.safeParse(label2).success || contains(this.home, dir)) return;
     const key2 = (0, import_node_crypto4.createHmac)("sha256", this.secret).update(dir).digest("hex");
@@ -63307,11 +63353,13 @@ var FolderBrowser = class {
   async handle(req, signal) {
     try {
       signal.throwIfAborted();
-      if (req.action === "pick") {
-        const dir2 = await this.pick(signal);
-        if (!dir2 || signal.aborted) return { kind: "error", error: "cancelled" };
-        allowLocation(this.store, this.home, dir2);
-        req = { action: "list" };
+      if (req.action === "pick" || req.action === "status" || req.action === "cancel") {
+        if (req.action === "pick") this.openPicker(signal);
+        if (req.action === "cancel") {
+          this.dialog?.abort();
+          this.state = "cancelled";
+        }
+        return { kind: "picker", state: this.state };
       }
       const approved = this.store.get("approvals") || [];
       const allowed2 = [
@@ -63320,15 +63368,15 @@ var FolderBrowser = class {
       ];
       const whole = !!this.store.get("browseDrives");
       const permissions = JSON.stringify([allowed2, whole]);
-      if (permissions !== this.permissions) {
-        this.paths.clear();
+      if (permissions !== this.permissions || whole && req.action === "list" && !req.key && !req.page) {
+        this.roots = [.../* @__PURE__ */ new Set([...allowed2, ...whole ? await drives() : []])];
         this.permissions = permissions;
-        this.roots = [];
+        for (const [key2, dir2] of this.paths)
+          if (!this.roots.some((root) => contains(root, dir2))) this.paths.delete(key2);
       }
       const offset = req.action === "list" ? (req.page || 0) * 250 : 0;
       const items = [];
       if (!req.key) {
-        this.roots = [.../* @__PURE__ */ new Set([...allowed2, ...whole ? await drives() : []])];
         for (const dir2 of this.roots.slice(offset, offset + 250)) {
           const label2 = dir2 === (0, import_node_os3.homedir)() ? "Home" : import_node_path4.default.basename(dir2) || (process.platform === "win32" ? dir2.slice(0, 2) : "File system");
           const item2 = this.entry(dir2, label2);
@@ -63398,18 +63446,18 @@ var import_node_child_process4 = require("node:child_process");
 var import_node_events = require("node:events");
 var import_node_path6 = require("node:path");
 var import_node_os4 = require("node:os");
-var import_node_fs5 = require("node:fs");
+var import_node_fs6 = require("node:fs");
 var import_promises3 = require("node:timers/promises");
 
 // apps/collector/updates.ts
 var import_node_crypto5 = require("node:crypto");
 var import_node_child_process3 = require("node:child_process");
-var import_node_fs4 = require("node:fs");
+var import_node_fs5 = require("node:fs");
 var import_node_path5 = require("node:path");
 
 // apps/collector/worker-release.json
 var worker_release_default = {
-  version: "0.3.0",
+  version: "0.3.1",
   publicKey: "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAKCk4Ux+I6ug0zJyyHAZmxstq+qy5y2b8pKMP5/Txw70=\n-----END PUBLIC KEY-----\n"
 };
 
@@ -63461,11 +63509,11 @@ async function update(home) {
   const bytes = await read("wdhd-worker.cjs", 16 * 1024 * 1024);
   verified(m, bytes);
   const current = (0, import_node_path5.join)(home, "worker.cjs"), next = (0, import_node_path5.join)(home, "next.cjs");
-  (0, import_node_fs4.writeFileSync)(next, bytes, { mode: 384 });
+  (0, import_node_fs5.writeFileSync)(next, bytes, { mode: 384 });
   if ((0, import_node_child_process3.execFileSync)(process.execPath, [next, "version"], { encoding: "utf8", timeout: 15e3 }).trim() !== m.version)
     throw Error("Update preflight failed");
-  (0, import_node_fs4.copyFileSync)(current, (0, import_node_path5.join)(home, "previous.cjs"));
-  (0, import_node_fs4.renameSync)(next, current);
+  (0, import_node_fs5.copyFileSync)(current, (0, import_node_path5.join)(home, "previous.cjs"));
+  (0, import_node_fs5.renameSync)(next, current);
   return true;
 }
 
@@ -63480,18 +63528,18 @@ function login(home, enable) {
     const plist = (0, import_node_path6.join)(dir, label + ".plist");
     const domain2 = "gui/" + process.getuid();
     if (!enable) {
-      if ((0, import_node_fs5.existsSync)(plist)) {
+      if ((0, import_node_fs6.existsSync)(plist)) {
         try {
           run3("/bin/launchctl", "bootout", domain2 + "/" + label);
         } catch {
         }
-        (0, import_node_fs5.rmSync)(plist);
+        (0, import_node_fs6.rmSync)(plist);
       }
       return false;
     }
-    (0, import_node_fs5.mkdirSync)(dir, { recursive: true });
+    (0, import_node_fs6.mkdirSync)(dir, { recursive: true });
     const escape2 = (v) => v.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-    (0, import_node_fs5.writeFileSync)(
+    (0, import_node_fs6.writeFileSync)(
       plist,
       `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -63533,18 +63581,18 @@ function login(home, enable) {
   if (process.platform === "linux") {
     const dir = (0, import_node_path6.join)((0, import_node_os4.homedir)(), ".config/systemd/user"), service = "wdhd-worker.service", unit = (0, import_node_path6.join)(dir, service);
     if (!enable) {
-      if ((0, import_node_fs5.existsSync)(unit)) {
+      if ((0, import_node_fs6.existsSync)(unit)) {
         try {
           run3("systemctl", "--user", "disable", "--now", service);
         } catch {
         }
-        (0, import_node_fs5.rmSync)(unit);
+        (0, import_node_fs6.rmSync)(unit);
       }
       return false;
     }
-    (0, import_node_fs5.mkdirSync)(dir, { recursive: true });
+    (0, import_node_fs6.mkdirSync)(dir, { recursive: true });
     const quote = (v) => JSON.stringify(v.replaceAll("%", "%%").replaceAll("$", "$$$$"));
-    (0, import_node_fs5.writeFileSync)(
+    (0, import_node_fs6.writeFileSync)(
       unit,
       `[Unit]
 Description=WDHD activity worker
@@ -63563,7 +63611,7 @@ WantedBy=default.target
 }
 function running(home) {
   try {
-    const pid = Number((0, import_node_fs5.readFileSync)((0, import_node_path6.join)(home, "service.pid"), "utf8"));
+    const pid = Number((0, import_node_fs6.readFileSync)((0, import_node_path6.join)(home, "service.pid"), "utf8"));
     if (!Number.isSafeInteger(pid) || pid <= 0) return false;
     process.kill(pid, 0);
     return true;
@@ -63572,7 +63620,7 @@ function running(home) {
   }
 }
 async function stop(home) {
-  (0, import_node_fs5.writeFileSync)((0, import_node_path6.join)(home, "stop"), "");
+  (0, import_node_fs6.writeFileSync)((0, import_node_path6.join)(home, "stop"), "");
   for (let i = 0; i < 60 && running(home); i++) await (0, import_promises3.setTimeout)(100);
   if (running(home)) throw Error("Worker is still stopping. Retry in a few seconds.");
   login(home, false);
@@ -63580,10 +63628,10 @@ async function stop(home) {
 async function install(home) {
   const installed = (0, import_node_path6.join)(home, "worker.cjs");
   await stop(home);
-  (0, import_node_fs5.rmSync)((0, import_node_path6.join)(home, "stop"), { force: true });
-  (0, import_node_fs5.rmSync)((0, import_node_path6.join)(home, "ready"), { force: true });
+  (0, import_node_fs6.rmSync)((0, import_node_path6.join)(home, "stop"), { force: true });
+  (0, import_node_fs6.rmSync)((0, import_node_path6.join)(home, "ready"), { force: true });
   let replace = true;
-  if ((0, import_node_fs5.existsSync)(installed)) {
+  if ((0, import_node_fs6.existsSync)(installed)) {
     const previous = (0, import_node_child_process4.execFileSync)(process.execPath, [installed, "version"], {
       encoding: "utf8",
       timeout: 1e4
@@ -63591,8 +63639,8 @@ async function install(home) {
     replace = !newer(previous, version2);
   }
   if (replace && process.argv[1] !== installed) {
-    (0, import_node_fs5.copyFileSync)(process.argv[1], installed + ".tmp");
-    (0, import_node_fs5.renameSync)(installed + ".tmp", installed);
+    (0, import_node_fs6.copyFileSync)(process.argv[1], installed + ".tmp");
+    (0, import_node_fs6.renameSync)(installed + ".tmp", installed);
   }
   let enabled = false;
   try {
@@ -63601,18 +63649,18 @@ async function install(home) {
     console.warn("Login startup unavailable. Running for this session only.");
   }
   if (!enabled) {
-    const log = (0, import_node_fs5.openSync)((0, import_node_path6.join)(home, "service.log"), "a", 384);
+    const log = (0, import_node_fs6.openSync)((0, import_node_path6.join)(home, "service.log"), "a", 384);
     const p = (0, import_node_child_process4.spawn)(process.execPath, [installed, "service"], {
       cwd: home,
       detached: true,
       stdio: ["ignore", log, log],
       windowsHide: true
     });
-    (0, import_node_fs5.closeSync)(log);
+    (0, import_node_fs6.closeSync)(log);
     p.unref();
   }
   for (let i = 0; i < 150; i++) {
-    if (running(home) && (0, import_node_fs5.existsSync)((0, import_node_path6.join)(home, "ready"))) {
+    if (running(home) && (0, import_node_fs6.existsSync)((0, import_node_path6.join)(home, "ready"))) {
       console.log(
         "WDHD is running in the background." + (enabled ? " Starts at login." : "") + " Automatic updates enabled."
       );
@@ -63629,12 +63677,12 @@ async function install(home) {
 async function supervise(home) {
   const pid = (0, import_node_path6.join)(home, "service.pid"), ready = (0, import_node_path6.join)(home, "ready"), file2 = (0, import_node_path6.join)(home, "worker.cjs"), previous = (0, import_node_path6.join)(home, "previous.cjs");
   if (running(home)) return;
-  (0, import_node_fs5.rmSync)(pid, { force: true });
-  (0, import_node_fs5.writeFileSync)(pid, String(process.pid), { flag: "wx" });
+  (0, import_node_fs6.rmSync)(pid, { force: true });
+  (0, import_node_fs6.writeFileSync)(pid, String(process.pid), { flag: "wx" });
   try {
     let upgrading = false;
-    while (!(0, import_node_fs5.existsSync)((0, import_node_path6.join)(home, "stop"))) {
-      (0, import_node_fs5.rmSync)(ready, { force: true });
+    while (!(0, import_node_fs6.existsSync)((0, import_node_path6.join)(home, "stop"))) {
+      (0, import_node_fs6.rmSync)(ready, { force: true });
       const child = (0, import_node_child_process4.spawn)(process.execPath, [file2, "run"], {
         cwd: home,
         stdio: "inherit",
@@ -63642,7 +63690,7 @@ async function supervise(home) {
       });
       const terminate = () => child.kill();
       const interval = setInterval(() => {
-        if ((0, import_node_fs5.existsSync)((0, import_node_path6.join)(home, "stop"))) terminate();
+        if ((0, import_node_fs6.existsSync)((0, import_node_path6.join)(home, "stop"))) terminate();
       }, 400);
       process.once("SIGTERM", terminate);
       const [code] = await (0, import_node_events.once)(child, "exit");
@@ -63652,16 +63700,16 @@ async function supervise(home) {
         upgrading = true;
         continue;
       }
-      if (upgrading && !(0, import_node_fs5.existsSync)(ready) && (0, import_node_fs5.existsSync)(previous) && !(0, import_node_fs5.existsSync)((0, import_node_path6.join)(home, "stop"))) {
-        (0, import_node_fs5.renameSync)(previous, file2);
+      if (upgrading && !(0, import_node_fs6.existsSync)(ready) && (0, import_node_fs6.existsSync)(previous) && !(0, import_node_fs6.existsSync)((0, import_node_path6.join)(home, "stop"))) {
+        (0, import_node_fs6.renameSync)(previous, file2);
         upgrading = false;
         continue;
       }
       break;
     }
   } finally {
-    (0, import_node_fs5.rmSync)(ready, { force: true });
-    (0, import_node_fs5.rmSync)(pid, { force: true });
+    (0, import_node_fs6.rmSync)(ready, { force: true });
+    (0, import_node_fs6.rmSync)(pid, { force: true });
   }
 }
 
@@ -65402,16 +65450,16 @@ var shareSchema = external_exports.object({
 });
 
 // apps/collector/context.ts
-var import_node_fs6 = __toESM(require("node:fs"), 1);
+var import_node_fs7 = __toESM(require("node:fs"), 1);
 var import_node_path8 = __toESM(require("node:path"), 1);
 function readEvidence(p, rel) {
   if (!p.root || import_node_path8.default.isAbsolute(rel) || !rel || excluded(p, rel)) return "";
   const file2 = import_node_path8.default.resolve(p.root, rel);
   try {
     if (!allowed(p, file2)) return "";
-    const stat4 = import_node_fs6.default.lstatSync(file2);
+    const stat4 = import_node_fs7.default.lstatSync(file2);
     if (!stat4.isFile() || stat4.nlink !== 1 || stat4.size > 1e6) return "";
-    const data = import_node_fs6.default.readFileSync(file2);
+    const data = import_node_fs7.default.readFileSync(file2);
     return data.includes(0) ? "" : data.toString("utf8").slice(0, 8e3);
   } catch {
     return "";
@@ -65422,7 +65470,7 @@ function directory(p, rel = ".") {
   const file2 = import_node_path8.default.resolve(p.root, rel);
   if (!allowed(p, file2)) return [];
   try {
-    return import_node_fs6.default.readdirSync(file2, { withFileTypes: true }).filter((x) => !x.isSymbolicLink() && !excluded(p, x.name)).slice(0, 100).map((x) => import_node_path8.default.relative(p.root, import_node_path8.default.join(file2, x.name)) + (x.isDirectory() ? "/" : ""));
+    return import_node_fs7.default.readdirSync(file2, { withFileTypes: true }).filter((x) => !x.isSymbolicLink() && !excluded(p, x.name)).slice(0, 100).map((x) => import_node_path8.default.relative(p.root, import_node_path8.default.join(file2, x.name)) + (x.isDirectory() ? "/" : ""));
   } catch {
     return [];
   }
@@ -65438,11 +65486,11 @@ function scrub(text, blocked) {
 // apps/collector/codex.ts
 var import_node_child_process5 = require("node:child_process");
 var import_node_readline = require("node:readline");
-var import_node_fs7 = require("node:fs");
+var import_node_fs8 = require("node:fs");
 var import_node_path9 = __toESM(require("node:path"), 1);
 function codex(home, action, model = "", system = "", input2 = "", signal) {
   const cwd = import_node_path9.default.join(home, "empty");
-  (0, import_node_fs7.mkdirSync)(cwd, { recursive: true, mode: 448 });
+  (0, import_node_fs8.mkdirSync)(cwd, { recursive: true, mode: 448 });
   const args = [
     "app-server",
     "--stdio",
@@ -66087,7 +66135,7 @@ var projects = external_exports.array(
 );
 async function configure(store, file2, server, interactive, background = false, code, access, workspace) {
   let c = store.get("connection");
-  if ((c || (0, import_node_fs8.existsSync)(file2)) && (!interactive || !c || c.server !== server || c.revoked))
+  if ((c || (0, import_node_fs9.existsSync)(file2)) && (!interactive || !c || c.server !== server || c.revoked))
     throw Error("This folder already has a worker. Use a new WDHD_HOME for another pairing.");
   const terminal = code ? void 0 : (0, import_promises7.createInterface)({ input: process.stdin, output: process.stdout });
   const lines = terminal?.[Symbol.asyncIterator]();
@@ -66104,7 +66152,7 @@ async function configure(store, file2, server, interactive, background = false, 
       c = await pair(server, code ?? await ask("One-time pairing code: "));
       store.put("connection", c);
     }
-    if (!(0, import_node_fs8.existsSync)(file2)) {
+    if (!(0, import_node_fs9.existsSync)(file2)) {
       const template = c.projects.map((p) => ({
         id: p.id,
         name: p.name,
@@ -66113,7 +66161,7 @@ async function configure(store, file2, server, interactive, background = false, 
         identities: "",
         exclude: ""
       }));
-      (0, import_node_fs8.writeFileSync)(file2, JSON.stringify(template, null, 2), { flag: "wx", mode: 384 });
+      (0, import_node_fs9.writeFileSync)(file2, JSON.stringify(template, null, 2), { flag: "wx", mode: 384 });
     }
     if (background) {
       if (code) {
@@ -66163,7 +66211,7 @@ async function configure(store, file2, server, interactive, background = false, 
       console.log("Paired. Edit " + file2 + " to choose local folders and start dates, then run start.");
       return;
     }
-    const config2 = projects.parse(JSON.parse((0, import_node_fs8.readFileSync)(file2, "utf8")));
+    const config2 = projects.parse(JSON.parse((0, import_node_fs9.readFileSync)(file2, "utf8")));
     console.log("Local settings: " + file2);
     if (config2.some((p) => p.root.trim())) return;
     const profile = canonical(import_node_path11.default.dirname(file2));
@@ -66199,7 +66247,7 @@ async function configure(store, file2, server, interactive, background = false, 
     }
     if (!config2.some((p) => p.root))
       throw Error("No folders selected. Run the command again to choose folders.");
-    (0, import_node_fs8.writeFileSync)(file2, JSON.stringify(config2, null, 2));
+    (0, import_node_fs9.writeFileSync)(file2, JSON.stringify(config2, null, 2));
   } finally {
     terminal?.close();
   }
@@ -66230,24 +66278,24 @@ async function main() {
     throw Error(
       "Use install SERVER_ORIGIN, workspace PATH, folder PATH, repo URL AUTHOR, clear-sources, pause, resume or uninstall"
     );
-  (0, import_node_fs8.mkdirSync)(folder, { recursive: true, mode: 448 });
+  (0, import_node_fs9.mkdirSync)(folder, { recursive: true, mode: 448 });
   const control = import_node_path11.default.join(folder, "privacy");
   if (cmd === "service") return supervise(folder);
   if (cmd === "uninstall") {
-    if (!(0, import_node_fs8.existsSync)(import_node_path11.default.join(folder, "worker.cjs"))) throw Error("No installed worker in this profile.");
+    if (!(0, import_node_fs9.existsSync)(import_node_path11.default.join(folder, "worker.cjs"))) throw Error("No installed worker in this profile.");
     await stop(folder);
     for (const name of ["worker.cjs", "previous.cjs", "next.cjs"])
-      (0, import_node_fs8.rmSync)(import_node_path11.default.join(folder, name), { force: true });
+      (0, import_node_fs9.rmSync)(import_node_path11.default.join(folder, name), { force: true });
     console.log("Worker stopped and login startup removed. Local history and pairing retained in " + folder);
     return;
   }
   if (cmd === "pause" || cmd === "resume") {
-    (0, import_node_fs8.writeFileSync)(control, cmd);
+    (0, import_node_fs9.writeFileSync)(control, cmd);
     console.log("Local " + cmd + " requested.");
     return;
   }
-  if (!(0, import_node_fs8.existsSync)(key2)) (0, import_node_fs8.writeFileSync)(key2, (0, import_node_crypto7.randomBytes)(32), { mode: 384, flag: "wx" });
-  const store = new Storage(import_node_path11.default.join(folder, "activity.db"), (0, import_node_fs8.readFileSync)(key2));
+  if (!(0, import_node_fs9.existsSync)(key2)) (0, import_node_fs9.writeFileSync)(key2, (0, import_node_crypto7.randomBytes)(32), { mode: 384, flag: "wx" });
+  const store = new Storage(import_node_path11.default.join(folder, "activity.db"), (0, import_node_fs9.readFileSync)(key2));
   if (cmd === "browse") {
     if (!store.get("connection")) throw Error("Install the worker first.");
     const setting = process.argv[3];
@@ -66264,7 +66312,7 @@ async function main() {
   if (cmd === "folder" || cmd === "workspace" || cmd === "repo" || cmd === "clear-sources") {
     if (!store.get("connection")) throw Error("Install the worker first.");
     if (cmd === "clear-sources") {
-      (0, import_node_fs8.writeFileSync)(control, "pause");
+      (0, import_node_fs9.writeFileSync)(control, "pause");
       store.put("approvals", []);
       store.put("locations", []);
       store.put("browseDrives", false);
@@ -66307,7 +66355,7 @@ async function main() {
   }
   const c = store.get("connection");
   if (!c || c.revoked) throw Error("Pair this worker first. Use a new WDHD_HOME if previously revoked.");
-  const entries = projects.parse(JSON.parse((0, import_node_fs8.readFileSync)(file2, "utf8"))).filter((p) => p.root.trim());
+  const entries = projects.parse(JSON.parse((0, import_node_fs9.readFileSync)(file2, "utf8"))).filter((p) => p.root.trim());
   if (cmd !== "run" && !entries.length) throw Error("Enter at least one local folder in " + file2);
   const allowed2 = new Set(entries.map((v) => v.id));
   if (allowed2.size !== entries.length) throw Error("Duplicate project ID");
@@ -66321,11 +66369,11 @@ async function main() {
   if (cmd === "run") {
     a.connector.version = version2;
     const privacy = () => {
-      if (!(0, import_node_fs8.existsSync)(control)) return;
-      const action = (0, import_node_fs8.readFileSync)(control, "utf8");
+      if (!(0, import_node_fs9.existsSync)(control)) return;
+      const action = (0, import_node_fs9.readFileSync)(control, "utf8");
       if (action === "pause" || action === "resume") {
         a.setPause(action === "pause", false);
-        (0, import_node_fs8.rmSync)(control, { force: true });
+        (0, import_node_fs9.rmSync)(control, { force: true });
       }
     };
     privacy();
@@ -66354,7 +66402,7 @@ async function main() {
       return { ok: true };
     });
     const url2 = await local2.listen({ host: "127.0.0.1", port: 0 });
-    (0, import_node_fs8.writeFileSync)(import_node_path11.default.join(root, "signal.json"), JSON.stringify({ url: url2, hook }), { mode: 384 });
+    (0, import_node_fs9.writeFileSync)(import_node_path11.default.join(root, "signal.json"), JSON.stringify({ url: url2, hook }), { mode: 384 });
   }
   const status = () => c.revoked || a.connector.status?.revoked ? "revoked" : a.paused ? "paused" : a.connector.status?.online ? "connected" : "offline";
   let previous = "";
@@ -66377,7 +66425,7 @@ async function main() {
       }
     });
   if (cmd === "run") {
-    (0, import_node_fs8.writeFileSync)(import_node_path11.default.join(folder, "ready"), version2);
+    (0, import_node_fs9.writeFileSync)(import_node_path11.default.join(folder, "ready"), version2);
     let updating = false;
     async function check2() {
       if (updating || a.scanning.size) return;
