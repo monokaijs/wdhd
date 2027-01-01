@@ -63216,7 +63216,11 @@ var folderRequest = external_exports.discriminatedUnion("action", [
   external_exports.object({ action: external_exports.literal("cancel") }).strict(),
   external_exports.object({ action: external_exports.literal("status") }).strict()
 ]);
-var folderJob = external_exports.object({ id: external_exports.string().uuid(), request: folderRequest });
+var folderJob = external_exports.object({
+  id: external_exports.string().uuid(),
+  request: folderRequest,
+  managedDrives: external_exports.literal(true).optional()
+});
 var pickerState = external_exports.enum(["waiting", "cancelled", "ready", "unavailable", "denied"]);
 var folderReply = external_exports.discriminatedUnion("kind", [
   external_exports.object({
@@ -63398,7 +63402,7 @@ var FolderBrowser = class {
       selectable: import_node_path4.default.dirname(dir) !== dir && !contains(dir, (0, import_node_os3.homedir)()) && !contains(dir, this.home)
     };
   }
-  async handle(req, signal) {
+  async handle(req, signal, managedDrives = false) {
     try {
       signal.throwIfAborted();
       if (req.action === "request-access" || req.action === "pick" || req.action === "status" || req.action === "cancel") {
@@ -63410,13 +63414,16 @@ var FolderBrowser = class {
         }
         return { kind: "picker", state: this.state };
       }
-      const approved = this.store.get("approvals") || [];
+      const entries = this.store.get("approvals");
+      const approved = entries || [];
+      const locations = this.store.get("locations") || [];
       const allowed2 = [
-        ...this.store.get("locations") || [],
+        ...locations,
         ...approved.filter((a) => a.type !== "repo").map((a) => a.value)
       ];
       const policy = this.store.get("browseDrives");
-      const whole = policy === true;
+      const inherited = managedDrives && policy === void 0 && Array.isArray(entries) && !locations.length && approved.every((a) => a.type === "folder") && (!approved.length || this.store.get("managedSelections") === true);
+      const whole = policy === true || inherited;
       const permissions = JSON.stringify([allowed2, whole]);
       if (permissions !== this.permissions || whole && req.action === "list" && !req.key && !req.page) {
         this.roots = [.../* @__PURE__ */ new Set([...allowed2, ...whole ? await drives() : []])];
@@ -63447,6 +63454,7 @@ var FolderBrowser = class {
       if (req.action === "select") {
         signal.throwIfAborted();
         approve(this.store, this.home, "folder", dir);
+        if (inherited && !approved.length) this.store.put("managedSelections", true);
         const selected = catalog(this.store, this.secret).get(req.key);
         return selected ? { kind: "selected", source: selected.offer } : { kind: "error", error: "denied" };
       }
@@ -63487,8 +63495,8 @@ async function serveFolders(agent, c) {
       if (!r.ok) throw Error();
       answer = void 0;
       if (r.status === 204) continue;
-      const { id: id2, request } = folderJob.parse(await r.json());
-      const reply = await browser.handle(request, signal);
+      const { id: id2, request, managedDrives } = folderJob.parse(await r.json());
+      const reply = await browser.handle(request, signal, managedDrives);
       if (!signal.aborted) answer = { id: id2, reply };
     } catch {
       await (0, import_promises2.setTimeout)(3500);
@@ -63512,7 +63520,7 @@ var import_node_path5 = require("node:path");
 
 // apps/collector/worker-release.json
 var worker_release_default = {
-  version: "0.3.2",
+  version: "0.3.3",
   publicKey: "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAKCk4Ux+I6ug0zJyyHAZmxstq+qy5y2b8pKMP5/Txw70=\n-----END PUBLIC KEY-----\n"
 };
 
@@ -66206,6 +66214,7 @@ async function configure(store, file2, server, interactive, background = false, 
       console.log("Pairing with " + server);
       c = await pair(server, code ?? await ask("One-time pairing code: "));
       store.put("connection", c);
+      if (background && access !== "--browse") store.put("browseDrives", false);
     }
     if (!(0, import_node_fs9.existsSync)(file2)) {
       const template = c.projects.map((p) => ({
@@ -66319,6 +66328,7 @@ async function main() {
     "setup",
     "start",
     "install",
+    "update",
     "service",
     "run",
     "pause",
@@ -66348,6 +66358,17 @@ async function main() {
     (0, import_node_fs9.writeFileSync)(control, cmd);
     console.log("Local " + cmd + " requested.");
     return;
+  }
+  if (cmd === "update") {
+    if (!(0, import_node_fs9.existsSync)(key2) || !(0, import_node_fs9.existsSync)(import_node_path11.default.join(folder, "worker.cjs")) || !(0, import_node_fs9.existsSync)(import_node_path11.default.join(folder, "activity.db")))
+      throw Error("No installed worker in this profile.");
+    if (process.argv.length > 3) throw Error("Use update without arguments.");
+    const existing = new Storage(import_node_path11.default.join(folder, "activity.db"), (0, import_node_fs9.readFileSync)(key2));
+    const connection = existing.get("connection");
+    existing.db.close();
+    if (!connection || connection.revoked) throw Error("No active pairing in this profile.");
+    console.log("Updating WDHD to " + version2 + " with your existing pairing and local settings.");
+    return install(folder);
   }
   if (!(0, import_node_fs9.existsSync)(key2)) (0, import_node_fs9.writeFileSync)(key2, (0, import_node_crypto7.randomBytes)(32), { mode: 384, flag: "wx" });
   const store = new Storage(import_node_path11.default.join(folder, "activity.db"), (0, import_node_fs9.readFileSync)(key2));
