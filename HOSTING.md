@@ -19,7 +19,11 @@ Open the HTTPS site and create the first administrator account. Only a username 
 
 ## AI reports
 
-Open **AI reports** in the owner sidebar. Choose OpenAI or Anthropic Claude and enter the provider API key. Use **Load models** or enter a text model ID, then **Test & connect**. The test sends a short sample request and may incur a provider charge. Enable **Use AI for client chat** to answer questions on existing and future shared hub projects using the same connection. Desktop-managed chat keeps its own provider.
+Open **AI reports → ChatGPT account → Sign in with ChatGPT**. Select **Copy code & open OpenAI** and enter the code on OpenAI’s sign-in page. Only use a code you requested yourself. Return to the dashboard after approval. The hub uses your ChatGPT plan through Codex for reports you request. If prompted, enable [device code login](https://developers.openai.com/codex/auth/#login-on-headless-devices) in your ChatGPT security settings or workspace permissions.
+
+The server image includes Codex CLI. Its dedicated profile persists in the private `codex-profile` Docker volume. Protect this volume like a password and keep it out of distribution bundles. **Sign out of ChatGPT** disconnects the hub independently of your WDHD login. For a non-Docker server, install Codex CLI, provide a writable private directory in `WDHD_CODEX_HOME` and optionally set `WDHD_CODEX_BIN` to the CLI path. The integration uses the default Codex model in an ephemeral thread for each report. Client questions do not use this account.
+
+For an API connection, choose **AI reports → API key**. Select OpenAI or Anthropic Claude and enter the provider API key. Use **Load models** or enter a text model ID, then **Test & connect**. The test sends a short sample request and may incur a provider charge. Enable **Use AI for client chat** to answer questions on existing and future shared hub projects using the same connection. Desktop-managed chat keeps its own provider.
 
 Choose a project and period, then **Generate report**. The draft is for owner review and copying. Only shareable updates, the project name, timezone and computed time totals for that project and period go to the provider. Private manual entries, local files and the worker catalog stay out. Client chat sends the question and conversation context with the single-project report. It falls back to recorded statistics if AI is unavailable.
 

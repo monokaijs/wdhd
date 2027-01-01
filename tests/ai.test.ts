@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
+import { mkdtempSync, rmSync, writeFileSync, copyFileSync, chmodSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { setTimeout as pause } from 'node:timers/promises'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { Pool } from 'pg'
@@ -51,9 +55,16 @@ test(
     const db = new Pool({ connectionString: database })
     await db.query('create schema ' + schema)
     const url = 'http://127.0.0.1:18797'
+    const home = mkdtempSync(join(tmpdir(), 'hub-chatgpt-test-'))
+    const binary = join(home, 'mock.mjs')
+    copyFileSync('tests/mock-codex.mjs', binary)
+    chmodSync(binary, 0o700)
+    t.after(() => rmSync(home, { recursive: true, force: true }))
     const env = {
       ...process.env,
       PORT: '18797',
+      WDHD_CODEX_HOME: home,
+      WDHD_CODEX_BIN: binary,
       HOST: '127.0.0.1',
       DATABASE_URL: database,
       OWNER_KEY: randomBytes(32).toString('hex'),
@@ -114,6 +125,16 @@ test(
     await call('owner/manual', entry)
     await call('owner/manual', { ...entry, project: other.id, id: randomUUID(), description: 'Other work' })
     await call('owner/manual', { ...entry, id: randomUUID(), description: 'Private work', shared: false })
+    const login = 'owner/ai/chatgpt'
+    const aiDraft = { project: identity.id, days: 7, source: 'chatgpt' }
+    await call(login + '/start', {}, 401, '')
+    await call(login, undefined, 401, share.token)
+    await call('owner/ai/report', aiDraft, 409)
+    assert.equal((await call(login)).state, 'disconnected')
+    assert.equal((await call(login + '/start', {})).state, 'waiting')
+    assert.deepEqual(await call(login), { state: 'waiting' })
+    await call(login + '/disconnect', {})
+    assert.equal((await call(login)).state, 'disconnected')
     const status = await call('owner/ai')
     assert.equal(status.provider, null)
     const key = await importJWK(status.publicKey, 'ECDH-ES')
@@ -131,8 +152,22 @@ test(
         page.setDefaultTimeout(6500)
         await page.addInitScript((value: string) => sessionStorage.setItem('wdhd-session', value), token)
         await page.goto(url + '/#ai')
-        await page.getByLabel('API key', { exact: true }).waitFor()
+        const signIn = page.getByRole('button', { name: 'Sign in with ChatGPT' })
+        await signIn.waitFor()
         if (process.env.AI_SCREENSHOT) await page.screenshot({ path: process.env.AI_SCREENSHOT })
+        await signIn.click()
+        await page.getByText('TEST-ONLY').waitFor()
+        assert.equal(
+          await page.getByRole('link', { name: /open OpenAI/i }).getAttribute('href'),
+          'https://auth.openai.com/codex/device',
+        )
+        writeFileSync(join(home, 'approve'), 'ok')
+        await page.getByRole('button', { name: 'Sign out of ChatGPT' }).waitFor()
+        await page.getByLabel('Project', { exact: true }).selectOption(identity.id)
+        await page.getByRole('button', { name: 'Generate report' }).click()
+        await page.getByRole('status').filter({ hasText: 'ChatGPT draft' }).waitFor()
+        await page.getByRole('button', { name: 'API key', exact: true }).click()
+        await page.getByLabel('API key', { exact: true }).waitFor()
         await page.getByLabel('API key', { exact: true }).fill('fixture-openai')
         await page.getByRole('button', { name: 'Load models' }).click()
         await page.getByLabel('Available models').selectOption('test-model')
@@ -146,7 +181,16 @@ test(
       } finally {
         await browser.close()
       }
-    } else await call('owner/ai', { ...auth, model: 'test-model', chat: false })
+    } else {
+      await call(login + '/start', {})
+      writeFileSync(join(home, 'approve'), 'ok')
+      for (let i = 0; i < 50 && (await call(login)).state === 'waiting'; i++) await pause(50)
+      await call('owner/ai', { ...auth, model: 'test-model', chat: false })
+    }
+    assert.deepEqual(await call(login), { state: 'connected' })
+    const chatgptDraft = await call('owner/ai/report', aiDraft)
+    assert.match(chatgptDraft.report, /ChatGPT draft.*Reviewed navigation/)
+    assert.doesNotMatch(chatgptDraft.report, /Other work|Unrelated|Private work|fixture-/)
     assert.match((await ask()).answer, /Live AI is unavailable/)
     assert(!JSON.stringify(await call('owner/ai')).includes('fixture-'))
     const saved = (await db.query('select secret from ' + schema + '.hub_ai')).rows[0]
@@ -166,6 +210,10 @@ test(
     server.kill()
     await exit
     server = await start()
+    assert.deepEqual(await call(login), { state: 'connected' })
+    await call(login + '/disconnect', {})
+    assert.deepEqual(await call(login), { state: 'disconnected' })
+    await call('owner/ai/report', aiDraft, 409)
     const reply = (await ask()).answer
     assert.match(reply, /Reviewed navigation/)
     assert.doesNotMatch(reply, /Other work|Unrelated|Private work|fixture-/)

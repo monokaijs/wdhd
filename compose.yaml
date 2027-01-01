@@ -11,6 +11,7 @@ services:
       retries: 12
   server:
     build: .
+    volumes: [codex-profile:/home/node/wdhd-codex]
     restart: unless-stopped
     depends_on:
       db:
@@ -36,3 +37,4 @@ services:
 volumes:
   database:
   certs:
+  codex-profile:

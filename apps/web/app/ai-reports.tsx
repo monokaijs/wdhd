@@ -1,8 +1,20 @@
 import { useState, useEffect } from 'react'
 import { CompactEncrypt, importJWK, type JWK } from 'jose'
-import { Sparkles, Copy, Plug, ShieldCheck, Check, Unplug, FileText } from 'lucide-react'
+import {
+  Sparkles,
+  Copy,
+  Plug,
+  ShieldCheck,
+  Check,
+  Unplug,
+  FileText,
+  ExternalLink,
+  UserRound,
+} from 'lucide-react'
 import type { Identity } from '../../../packages/core/hub'
 
+type Account = 'loading' | 'connected' | 'waiting' | 'failed' | 'disconnected' | 'unavailable'
+type Challenge = { userCode: string; verificationUrl: string }
 type Provider = 'openai' | 'claude'
 type Connection = {
   publicKey: JWK
@@ -37,6 +49,56 @@ export function AIReports({
   const [days, setDays] = useState(7)
   const [draft, setDraft] = useState<Draft>()
   const [copied, setCopied] = useState(false)
+  const [mode, setMode] = useState<'chatgpt' | 'api'>('chatgpt')
+  const [account, setAccount] = useState<Account>('loading')
+  const [challenge, setChallenge] = useState<Challenge>()
+  const [codeCopied, copyCode] = useState(false)
+  const signedIn = account === 'connected'
+  const ready = mode === 'chatgpt' ? signedIn : !!connection?.provider && !editing
+  useEffect(() => {
+    let active = true
+    let timer: number
+    async function poll() {
+      try {
+        const { state } = await call('ai/chatgpt')
+        if (!active) return
+        setAccount(state)
+        if (state === 'waiting') timer = window.setTimeout(poll, 2200)
+        else setChallenge(undefined)
+      } catch {
+        if (active) setAccount('unavailable')
+      }
+    }
+    if (account === 'loading') void poll()
+    if (account === 'waiting') timer = window.setTimeout(poll, 1800)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [account])
+  function switchMode(next: 'chatgpt' | 'api') {
+    setMode(next)
+    setKey('')
+    setError('')
+    clearDraft()
+    if (connection) apply(connection)
+  }
+  function signIn() {
+    void run('login', async () => {
+      copyCode(false)
+      const r = await call('ai/chatgpt/start', {})
+      if (r.state === 'waiting') setChallenge(r)
+      setAccount(r.state)
+    })
+  }
+  function signOut() {
+    void run('logout', async () => {
+      const r = await call('ai/chatgpt/disconnect', {})
+      setAccount(r.state)
+      setChallenge(undefined)
+      clearDraft()
+    })
+  }
   const stored = connection?.available.includes(provider)
   function apply(c: Connection) {
     setConnection(c)
@@ -95,11 +157,116 @@ export function AIReports({
           <h3>
             <Plug /> AI connection
           </h3>
-          <span className="ai-state" data-connected={!!connection.provider}>
-            {connection.provider ? 'Connected' : 'Not connected'}
+          <span className="ai-state" data-connected={mode === 'chatgpt' ? signedIn : !!connection.provider}>
+            {mode === 'chatgpt'
+              ? signedIn
+                ? 'Connected'
+                : account === 'waiting'
+                  ? 'Waiting'
+                  : account === 'loading'
+                    ? 'Checking…'
+                    : 'Not connected'
+              : connection.provider
+                ? 'Connected'
+                : 'Not connected'}
           </span>
         </div>
-        {editing ? (
+        <div className="ai-modes" role="group" aria-label="Connection method">
+          <button aria-pressed={mode === 'chatgpt'} disabled={!!busy} onClick={() => switchMode('chatgpt')}>
+            ChatGPT account
+          </button>
+          <button aria-pressed={mode === 'api'} disabled={!!busy} onClick={() => switchMode('api')}>
+            API key
+          </button>
+        </div>
+        {mode === 'chatgpt' ? (
+          <>
+            {signedIn ? (
+              <>
+                <div className="ai-connection">
+                  <strong>ChatGPT</strong>
+                  <span>Codex · Automatic model</span>
+                  <small>Your account is connected to this hub for work reports.</small>
+                </div>
+                <button disabled={!!busy} onClick={signOut}>
+                  <Unplug /> Sign out of ChatGPT
+                </button>
+              </>
+            ) : account === 'waiting' && challenge ? (
+              <div className="ai-device">
+                <strong>Finish signing in on OpenAI</strong>
+                <small>Enter this one-time code on OpenAI’s page. Keep the code private.</small>
+                <button
+                  className="ai-code"
+                  onClick={() =>
+                    void run('code', async () => {
+                      await navigator.clipboard.writeText(challenge.userCode)
+                      copyCode(true)
+                    })
+                  }
+                  title="Copy sign-in code"
+                >
+                  <span>{challenge.userCode}</span>
+                  {codeCopied ? <Check /> : <Copy />}
+                </button>
+                <a
+                  className="primary"
+                  href={challenge.verificationUrl}
+                  onClick={() => {
+                    navigator.clipboard
+                      ?.writeText(challenge.userCode)
+                      .then(() => copyCode(true))
+                      .catch(() => copyCode(false))
+                  }}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Copy code & open OpenAI <ExternalLink size={16} />
+                </a>
+                <small role="status">Waiting for approval… This page updates automatically.</small>
+                <button className="plain" disabled={!!busy} onClick={signOut}>
+                  Cancel sign-in
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="ai-connection">
+                  <strong>Use your OpenAI account</strong>
+                  <small>
+                    Generate work reports with your ChatGPT plan through Codex. No API key required.
+                  </small>
+                </div>
+                <button className="primary" disabled={!!busy || account === 'loading'} onClick={signIn}>
+                  <UserRound />
+                  {busy === 'login'
+                    ? 'Starting sign-in…'
+                    : account === 'waiting'
+                      ? 'Resume ChatGPT sign-in'
+                      : 'Sign in with ChatGPT'}
+                </button>
+                {account === 'failed' && (
+                  <small role="alert">
+                    Sign-in expired or was declined. Check device code login in ChatGPT security settings
+                    and retry.
+                  </small>
+                )}
+                {account === 'unavailable' && (
+                  <small role="alert">Cannot reach Codex on this hub. Retry or use an API key.</small>
+                )}
+                <small>
+                  OpenAI will ask for a one-time code. Your session stays on this hub until you sign out or
+                  it expires.
+                </small>
+              </>
+            )}
+            <div className="ai-privacy">
+              <ShieldCheck size={17} />
+              <small>
+                Only you can use this account for drafts. Client chat uses a separate API connection.
+              </small>
+            </div>
+          </>
+        ) : editing ? (
           <form
             onSubmit={(e) => {
               e.preventDefault()
@@ -265,7 +432,7 @@ export function AIReports({
             </div>
           </>
         )}
-        {error && (editing || busy === 'disconnect') && <p role="alert">{error}</p>}
+        {error && <p role="alert">{error}</p>}
       </section>
       <section>
         <h3>
@@ -310,18 +477,23 @@ export function AIReports({
         </div>
         <button
           className="primary"
-          disabled={!connection.provider || !project || editing || !!busy}
+          disabled={!ready || !project || !!busy}
           onClick={() =>
             void run('report', async () => {
               clearDraft()
-              setDraft(await call('ai/report', { project, days }))
+              try {
+                setDraft(await call('ai/report', { project, days, source: mode }))
+              } catch (e) {
+                if (mode === 'chatgpt') setAccount('loading')
+                throw e
+              }
             })
           }
         >
           <Sparkles />
           {busy === 'report' ? 'Writing report…' : 'Generate report'}
         </button>
-        {error && !editing && <p role="alert">{error}</p>}
+
         {draft ? (
           <div className="ai-draft">
             <div className="between wrap">
@@ -347,8 +519,10 @@ export function AIReports({
           <div className="ai-empty">
             <Sparkles />
             <b>
-              {!connection.provider
-                ? 'Connect a provider to draft reports'
+              {!ready
+                ? mode === 'chatgpt'
+                  ? 'Sign in to draft reports'
+                  : 'Connect a provider to draft reports'
                 : !project
                   ? 'Create a project to get started'
                   : 'Ready to draft your report'}
