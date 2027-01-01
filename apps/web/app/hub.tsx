@@ -28,6 +28,8 @@ import {
 import { QRCodeSVG } from 'qrcode.react'
 import { calendar, duration, total, palette, hour, day, type State } from '../../../packages/core/index'
 import type { HubData, Machine, Manual } from '../../../packages/core/hub'
+import { FolderPicker } from './folder-picker'
+import type { FolderRequest, FolderReply } from '../../../packages/core/folders'
 import { Chart } from './charts'
 import { WorkspaceFrame, Access, Password, OverviewBanner, type Page } from './workspace'
 import { Desk } from './desk'
@@ -37,7 +39,7 @@ const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 const session = 'wdhd-session'
 const online = (m: Machine) => !m.revoked && Date.now() - m.seen < 35000
 
-type Modal = 'sources' | 'rename' | 'project' | 'invite' | 'manual' | 'display' | 'share'
+type Modal = 'browse' | 'sources' | 'rename' | 'project' | 'invite' | 'manual' | 'display' | 'share'
 async function api(route: string, token: string, body?: unknown) {
   const r = await fetch('/v1/' + route, {
     headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
@@ -69,16 +71,16 @@ export function RemoteDesk({ token }: { token: string }) {
 }
 
 const workerPackage =
-  'https://codeload.github.com/monokaijs/wdhd/tar.gz/471b36917c7307ec9e76c046acfa58695d284198'
+  'https://codeload.github.com/monokaijs/wdhd/tar.gz/0313c4d0fb77d220720afc94bb06b647f79fb797'
 
 function PairCommand({ code }: { code: string }) {
-  const [workspace, setWorkspace] = useState(false)
+  const [access, setAccess] = useState('')
   const [status, setStatus] = useState('')
   const origin = location.origin
   if (!/^https:\/\/[a-z0-9.:[\]-]+$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin))
     return <p>Open the hub over HTTPS to pair a worker.</p>
   if (!/^[a-f0-9]{20}$/.test(code)) return <p>Generate a new pairing command.</p>
-  const command = `npx --yes --node-options=--disable-warning=ExperimentalWarning ${workerPackage} install ${origin} ${code}${workspace ? ' --workspace ~/Projects' : ''}`
+  const command = `npx --yes --node-options=--disable-warning=ExperimentalWarning ${workerPackage} install ${origin} ${code}${access}`
   return (
     <div className="wh-pair">
       <strong>Run this once on the computer you want to pair</strong>
@@ -86,17 +88,27 @@ function PairCommand({ code }: { code: string }) {
         Use Terminal, Command Prompt or PowerShell with Node.js 22.13.1+ and npm. The worker starts in the
         background and updates automatically.
       </small>
-      <label className="desk-names">
-        <input
-          type="checkbox"
-          checked={workspace}
+      <label>
+        Folder access
+        <select
+          value={access}
           onChange={(e) => {
-            setWorkspace(e.target.checked)
+            setAccess(e.target.value)
             setStatus('')
           }}
-        />
-        Show folders from ~/Projects in the hub
+        >
+          <option value="">Choose later</option>
+          <option value=" --pick">Pick a location during install</option>
+          <option value=" --browse">Browse local drives from the dashboard</option>
+        </select>
       </label>
+      <small>
+        {access === ' --browse'
+          ? 'The owner can browse directory names on this computer and select project folders. File contents stay local.'
+          : access === ' --pick'
+            ? 'A folder picker will open on this computer. You can browse inside the location you choose.'
+            : 'After pairing, use Browse folders to choose a location on the computer.'}
+      </small>
       <code>{command}</code>
       <button
         className="primary"
@@ -126,12 +138,18 @@ function ProjectSources({
   id,
   busy,
   submit,
+  browse,
+  refresh,
 }: {
+  browse: (device: string, request: FolderRequest) => Promise<FolderReply>
+  refresh: () => Promise<void>
   data: HubData
   id: string
   busy: boolean
   submit: (route: string, body: unknown) => Promise<void>
 }) {
+  const [browsing, setBrowsing] = useState(false),
+    [note, setNote] = useState('')
   const [device, setDevice] = useState(''),
     [key, setKey] = useState('')
   const machines = data.machines.filter((m) => !m.revoked)
@@ -142,6 +160,28 @@ function ProjectSources({
     machines.find((m) => m.id === device) || machines.find((m) => available(m).length) || machines[0]
   const options = machine ? available(machine) : []
   const choice = options.find((c) => c.key === key) || options[0]
+  if (browsing && machine)
+    return (
+      <FolderPicker
+        key={machine.id}
+        machine={machine}
+        request={(request) => browse(machine.id, request)}
+        back={() => setBrowsing(false)}
+        onSelect={async (source) => {
+          await refresh()
+          const bound = data.bindings.find((b) => b.device === machine.id && b.source === source.key)
+          setNote(
+            bound
+              ? 'That folder is already attached to ' +
+                  data.projects.find((p) => p.id === bound.project)?.name +
+                  '.'
+              : '',
+          )
+          setKey(source.key)
+          setBrowsing(false)
+        }}
+      />
+    )
   const today = day(Date.now(), data.projects.find((p) => p.id === id)!.zone)
   return (
     <div className="wh-sources">
@@ -195,6 +235,7 @@ function ProjectSources({
               value={machine.id}
               onChange={(e) => {
                 setDevice(e.target.value)
+                setNote('')
                 setKey('')
               }}
             >
@@ -205,6 +246,18 @@ function ProjectSources({
               ))}
             </select>
           </label>
+          {machine.version !== 'desktop' && (
+            <button
+              type="button"
+              onClick={() => {
+                setDevice(machine.id)
+                setBrowsing(true)
+              }}
+            >
+              <FolderPlus /> Browse folders
+            </button>
+          )}
+          {note && <small role="status">{note}</small>}
           {choice ? (
             <>
               <label>
@@ -239,7 +292,7 @@ function ProjectSources({
             <p>
               {machine.catalog.length
                 ? 'All available sources are already attached.'
-                : 'No approved folders yet. Check that the worker is running and has a workspace.'}
+                : 'No folders selected yet.'}
             </p>
           )}
           <details>
@@ -252,8 +305,7 @@ function ProjectSources({
             <code>{'node "$HOME/.wdhd/worker/worker.cjs" workspace "PATH"'}</code>
             <code>{'node "$HOME/.wdhd/worker/worker.cjs" repo "HTTPS_URL" "AUTHOR"'}</code>
             <small>
-              Only approved source names appear here. Paths, credentials and file contents stay on the
-              computer.
+              Only approved source names appear here. Credentials and file contents stay on the computer.
             </small>
           </details>
         </form>
@@ -405,6 +457,8 @@ export function Hub() {
         u.at >= days[0].start &&
         [u.title, u.name, u.text].some((v) => v.toLowerCase().includes(filter.toLowerCase())),
     )
+  const browse = (device: string, request: FolderRequest) => api('owner/browse', token, { device, request })
+  const browsingMachine = machines.find((m) => m.id === target)
   const paired = modal === 'invite' && machines.find((m) => m.id === target)
   const shareProject = data.projects.find((p) => p.id === target)
   const dateInput = (t: number) => format(t, "yyyy-MM-dd'T'HH:mm")
@@ -879,6 +933,12 @@ export function Hub() {
                 </div>
                 {!m.revoked && (
                   <div className="row wrap">
+                    {m.version !== 'desktop' && (
+                      <button onClick={() => open('browse', undefined, m.id)}>
+                        <FolderPlus />
+                        Browse folders
+                      </button>
+                    )}
                     <button title={'Rename ' + m.name} onClick={() => open('rename', undefined, m.id)}>
                       <Pencil />
                       Rename
@@ -960,6 +1020,7 @@ export function Hub() {
               <h3>
                 {
                   {
+                    browse: 'Browse folders',
                     sources: 'Sources · ' + shareProject?.name,
                     rename: 'Rename computer',
                     project: 'New project',
@@ -981,8 +1042,43 @@ export function Hub() {
                 <X />
               </button>
             </div>
-            {modal === 'sources' ? (
-              <ProjectSources data={data} id={target} busy={busy} submit={submit} />
+            {modal === 'browse' ? (
+              result ? (
+                <div className="hub-result">
+                  <strong role="status">{result} is available in Projects → Sources.</strong>
+                  <button
+                    className="primary"
+                    onClick={() => {
+                      show(undefined)
+                      go('Projects')
+                    }}
+                  >
+                    Open Projects
+                  </button>
+                  <button onClick={() => generated('')}>Browse another folder</button>
+                </div>
+              ) : (
+                browsingMachine && (
+                  <FolderPicker
+                    machine={browsingMachine}
+                    request={(request) => browse(target, request)}
+                    onSelect={async (source) => {
+                      await refresh()
+                      generated(source.label)
+                    }}
+                    key={target}
+                  />
+                )
+              )
+            ) : modal === 'sources' ? (
+              <ProjectSources
+                data={data}
+                id={target}
+                busy={busy}
+                submit={submit}
+                browse={browse}
+                refresh={refresh}
+              />
             ) : paired ? (
               <div className="hub-result">
                 <strong role="status">
@@ -1002,6 +1098,11 @@ export function Hub() {
                 >
                   Open Projects
                 </button>
+                {paired.version !== 'desktop' && (
+                  <button onClick={() => open('browse', undefined, paired.id)}>
+                    <FolderPlus /> Browse folders
+                  </button>
+                )}
                 <button onClick={() => open('rename', undefined, paired.id)}>Rename computer</button>
               </div>
             ) : result && modal === 'invite' ? (

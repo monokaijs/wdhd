@@ -1,3 +1,4 @@
+import { registerFolders } from './folders'
 import { readFile } from 'node:fs/promises'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { Pool } from 'pg'
@@ -77,6 +78,7 @@ export async function registerHub(
  CREATE TABLE IF NOT EXISTS displays(slot int primary key,token text unique,names boolean,zone text);
  ALTER TABLE displays ADD COLUMN IF NOT EXISTS titles boolean NOT NULL DEFAULT false;
  `)
+  registerFolders(server, sql, (req) => hash(bearer(req)))
   server.get('/v1/owner/download', async (_, res) => {
     const file = await readFile('out/wdhd-worker.cjs')
     return res

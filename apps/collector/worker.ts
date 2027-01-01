@@ -9,6 +9,7 @@ import { day, minute } from '../../packages/core/index'
 import { Storage } from './storage'
 import { pair, type Connection } from './connector'
 import { approve } from './sources'
+import { allowLocation, pickLocation, serveFolders } from './folders'
 import { install, stop, supervise } from './service'
 import { update, version } from './updates'
 import { Agent } from './agent'
@@ -32,6 +33,7 @@ async function configure(
   interactive: boolean,
   background = false,
   code?: string,
+  access?: string,
   workspace?: string,
 ) {
   let c: Connection | undefined = store.get('connection')
@@ -66,7 +68,19 @@ async function configure(
     if (background) {
       if (code) {
         if (!store.get('approvals')) store.put('approvals', [])
-        if (workspace) {
+        if (access === '--browse') {
+          store.put('browseDrives', true)
+          console.log(
+            'Owner dashboard can browse local folder names. Only selected project folders are monitored.',
+          )
+        } else if (access === '--pick') {
+          try {
+            const location = await pickLocation()
+            if (location) allowLocation(store, path.dirname(file), location)
+          } catch {
+            console.warn('Folder picker unavailable. Choose a location later in Projects → Sources.')
+          }
+        } else if (workspace) {
           try {
             approve(store, path.dirname(file), 'workspace', workspace)
           } catch {
@@ -80,7 +94,7 @@ async function configure(
           'Choose a workspace whose immediate folder names can appear in your private hub. Only folders you attach in Projects will be monitored.',
         )
         while (true) {
-          const dir = await ask('Workspace directory, e.g. ~/Projects (Enter to skip): ')
+          const dir = await ask('Workspace directory (Enter to skip): ')
           if (!dir) {
             store.put('approvals', [])
             break
@@ -163,6 +177,7 @@ async function main() {
       'folder',
       'workspace',
       'repo',
+      'browse',
       'clear-sources',
     ].includes(cmd) ||
     (['pair', 'setup', 'install'].includes(cmd) && !process.argv[3])
@@ -188,11 +203,26 @@ async function main() {
   }
   if (!existsSync(key)) writeFileSync(key, randomBytes(32), { mode: 0o600, flag: 'wx' })
   const store = new Storage(path.join(folder, 'activity.db'), readFileSync(key))
+  if (cmd === 'browse') {
+    if (!store.get('connection')) throw Error('Install the worker first.')
+    const setting = process.argv[3]
+    if (setting === 'on' || setting === 'off') store.put('browseDrives', setting === 'on')
+    else if (setting) allowLocation(store, folder, setting)
+    else {
+      const dir = await pickLocation()
+      if (!dir) return
+      allowLocation(store, folder, dir)
+    }
+    console.log('Updated folder browsing permissions in the owner dashboard.')
+    return
+  }
   if (cmd === 'folder' || cmd === 'workspace' || cmd === 'repo' || cmd === 'clear-sources') {
     if (!store.get('connection')) throw Error('Install the worker first.')
     if (cmd === 'clear-sources') {
       writeFileSync(control, 'pause')
       store.put('approvals', [])
+      store.put('locations', [])
+      store.put('browseDrives', false)
       console.log('Local pause requested. Resume after approving replacement sources.')
     } else
       approve(
@@ -216,10 +246,20 @@ async function main() {
       code !== undefined &&
       (!/^[a-f0-9]{20}$/.test(code) ||
         (process.argv.length !== 5 &&
+          !(process.argv.length === 6 && ['--pick', '--browse'].includes(process.argv[5])) &&
           !(process.argv.length === 7 && process.argv[5] === '--workspace' && process.argv[6])))
     )
       throw Error('Copy a fresh install command from Workers → Pair computer.')
-    await configure(store, file, process.argv[3], cmd !== 'pair', cmd === 'install', code, process.argv[6])
+    await configure(
+      store,
+      file,
+      process.argv[3],
+      cmd !== 'pair',
+      cmd === 'install',
+      code,
+      process.argv[5],
+      process.argv[6],
+    )
     if (cmd === 'install') {
       store.db.close()
       return install(folder)
@@ -325,6 +365,7 @@ async function main() {
     setInterval(check, 3600000)
   }
   await cycle()
+  if (cmd === 'run') void serveFolders(a, c)
   setInterval(cycle, 10000)
   setInterval(() => a.tick(), 15000)
   setInterval(() => {

@@ -22,9 +22,17 @@ Optional customer chat for projects created in the hub uses HUB_AI_PROVIDER set 
 ## Connect each computer
 
 1. In **Workers → Pair computer**, select **Copy install command**. Run it once in Terminal, Command Prompt or PowerShell on the computer you want to connect. It needs Node.js 22.13.1+ with npm. The command includes a single-use code valid for ten minutes. Keep it private because shell history and npm logs can retain the command.
-2. The worker pairs and starts in the background without prompts. To offer the immediate folders under `~/Projects`, check that option before copying. Otherwise a new installation shares no folders. You can approve a workspace or folder later with the local commands below. Your computer appears under its hostname. Use **Rename** to change it.
-3. Create a project or open an existing one. Under **Projects → Sources** choose a computer and folder or repository, select the first day to include, add exclusions if needed and choose **Add source**. Repeat for each source, including sources on other computers. One source can be attached to only one project at once. The worker checks in every ten seconds. Removing a source stops new uploads and keeps previously recorded history.
+2. Under **Folder access**, choose **Pick a location during install** for a local folder dialog, **Browse local drives from the dashboard** for drive-level browsing, or **Choose later** to start without new permissions. Your computer appears under its hostname. Use **Rename** to change it.
+3. Open **Projects → Sources**, select the computer, and choose **Browse folders**. Open folders, use the path or up arrow to go back, and click **Select this folder**. Set the first day and exclusions and choose **Add source** to start tracking. Repeat to attach more folders and computers. Each source can belong to one project at a time. Removing a source stops new uploads and keeps recorded history.
 4. **Workers** provides pause, resume, rescan and revoke. A remote resume cannot clear a local privacy pause. Revoking disables access immediately. A disconnected computer may continue collecting locally until it checks in again.
+
+### Browse a worker's folders
+
+**Workers → Browse folders** also lets you select a folder before creating a project. To grant another location, open **Locations** and choose **Choose a location**. A native directory dialog appears on the worker computer. That computer must have an interactive desktop session. On Linux the picker uses Zenity or KDialog. On a headless computer, run `node "$HOME/.wdhd/worker/worker.cjs" browse "/path/to/workspace"` there instead.
+
+The private owner dashboard receives directory names for the levels you visit. It does not list files or follow symbolic links. It skips hidden, protected and common build directories. Selecting a folder saves its name in the owner catalog. The client report does not include the catalog or directory listings. Keep the computer online and unpaused. The hub relays requests in memory, so the browser and worker need to reach the same hub process.
+
+Drive browsing lets the hub owner see folder names and choose sources across local drives. Use it only with a trusted hub. To disable drive-wide access locally, run `node "$HOME/.wdhd/worker/worker.cjs" browse off`. Explicitly granted locations and selected sources remain available. Use `clear-sources` to clear all discovery and browsing permissions.
 
 ### Standalone worker
 
@@ -44,7 +52,7 @@ node "$HOME/.wdhd/worker/worker.cjs" clear-sources
 node "$HOME/.wdhd/worker/worker.cjs" uninstall
 ```
 
-Run only the command you need. A workspace offers up to 1,000 immediate directories, skipping hidden folders, symlinks and common build and dependency folders. Use `folder` for a single folder or nested repository. Local Git history requires Git and an author identity. Use `repo` for GitHub.com or GitLab.com hosted history. Private repository access uses `WDHD_REPO_TOKEN` in the local environment when approving the repository. Clear that variable afterwards. Source labels and the hostname are visible to the owner. Local paths, access tokens and file contents stay on the worker. Only filtered activity is uploaded. Client reports do not include the source catalog.
+Run only the command you need. A workspace offers up to 1,000 immediate directories, skipping hidden folders, symlinks and common build and dependency folders. Use `folder` for a single folder or nested repository. Local Git history requires Git and an author identity. Use `repo` for GitHub.com or GitLab.com hosted history. Private repository access uses `WDHD_REPO_TOKEN` in the local environment when approving the repository. Clear that variable afterwards. Source labels, browsed directory names and the hostname are visible to the owner. Access tokens and file contents stay on the worker. Only filtered activity is uploaded. Client reports do not include the source catalog.
 
 Installed workers check for signed GitHub updates a minute after startup and hourly afterwards. Automatic restarts retain the pairing and local privacy state. `clear-sources` requests a local pause and clears discovery approvals. Remove obsolete attachments under Projects, approve replacement folders locally and resume. `uninstall` stops the service and removes automatic startup while retaining the local history and credentials. Revoke the computer in Workers to invalidate access. Protect the profile directory and use a fresh profile for a revoked pairing.
 

@@ -1,0 +1,210 @@
+import { useEffect, useRef, useState } from 'react'
+import { ArrowUp, ChevronRight, Folder, FolderOpen, Monitor, RefreshCw } from 'lucide-react'
+import type { FolderItem, FolderRequest, FolderReply } from '../../../packages/core/folders'
+import type { Machine, Offer } from '../../../packages/core/hub'
+
+export function FolderPicker({
+  machine,
+  request,
+  onSelect,
+  back,
+}: {
+  machine: Machine
+  request: (req: FolderRequest) => Promise<FolderReply>
+  onSelect: (item: Offer) => Promise<void>
+  back?: () => void
+}) {
+  const [trail, setTrail] = useState<FolderItem[]>([])
+  const [items, setItems] = useState<FolderItem[]>([])
+  const [page, setPage] = useState(0)
+  const [more, setMore] = useState(false)
+  const [query, setQuery] = useState('')
+  const [pending, setPending] = useState('')
+  const [error, setError] = useState('')
+  const mounted = useRef(false)
+  const current = trail.at(-1)
+  const blocked =
+    machine.revoked || machine.local || machine.paused || machine.ack || Date.now() - machine.seen > 35000
+  const supported = machine.version && machine.version !== 'desktop' && !/^0\.[012]\./.test(machine.version)
+  async function load(path: FolderItem[], action: FolderRequest['action'] = 'list', index = 0) {
+    if (pending || blocked || !supported) return
+    setError('')
+    setPending(
+      action === 'pick'
+        ? 'Choose a folder on ' + machine.name + '…'
+        : action === 'select'
+          ? 'Selecting folder…'
+          : 'Loading folders…',
+    )
+    try {
+      const key = path.at(-1)?.key
+      const r = await request(
+        action === 'pick'
+          ? { action }
+          : action === 'select'
+            ? { action, key: key! }
+            : { action, key, page: index },
+      )
+      if (!mounted.current) return
+      if (r.kind === 'error') {
+        setError(
+          {
+            cancelled: 'Folder selection cancelled.',
+            unavailable:
+              'Could not open the picker. Check that the computer is online and has a desktop session.',
+            denied: 'This location is unavailable or protected. Choose another folder.',
+            expired: 'Folder access changed. Open Locations to refresh.',
+            busy: 'A folder request is already open. Try again in a moment.',
+          }[r.error],
+        )
+      } else if (r.kind === 'selected') await onSelect(r.source)
+      else {
+        setItems((old) => (index ? [...old, ...r.items] : r.items))
+        setTrail(path)
+        setMore(r.more)
+        setPage(index)
+        if (!index) setQuery('')
+      }
+    } catch {
+      setError('Could not reach this computer. Check its connection and try again.')
+    } finally {
+      if (mounted.current) setPending('')
+    }
+  }
+  useEffect(() => {
+    mounted.current = true
+    if (!blocked && supported) void load([])
+    return () => {
+      mounted.current = false
+    }
+  }, [machine.id, blocked, !!supported])
+  const visible = items.filter((item) => item.label.toLowerCase().includes(query.trim().toLowerCase()))
+  return (
+    <div className="wh-folders">
+      <div className="between wrap">
+        <strong>
+          <Monitor size={16} /> {machine.name}
+        </strong>
+        {back && (
+          <button type="button" className="plain" onClick={back}>
+            Back to sources
+          </button>
+        )}
+      </div>
+      {blocked ? (
+        <p role="status">Connect and resume this worker to browse its folders.</p>
+      ) : !supported ? (
+        <p role="status">
+          Folder browsing requires standalone worker 0.3.0 or later. Installed workers check for updates
+          hourly.
+        </p>
+      ) : (
+        <>
+          <div className="wh-folder-nav">
+            <button
+              type="button"
+              className="icon"
+              title="Up one folder"
+              disabled={!current || !!pending}
+              onClick={() => void load(trail.slice(0, -1))}
+            >
+              <ArrowUp />
+            </button>
+            <div aria-label="Folder path">
+              <button type="button" className="plain" disabled={!!pending} onClick={() => void load([])}>
+                Locations
+              </button>
+              {trail.map((item, i) => (
+                <span key={item.key}>
+                  <ChevronRight size={13} />
+                  <button
+                    type="button"
+                    className="plain"
+                    disabled={!!pending}
+                    onClick={() => void load(trail.slice(0, i + 1))}
+                  >
+                    {item.label}
+                  </button>
+                </span>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="icon"
+              title="Refresh folders"
+              disabled={!!pending}
+              onClick={() => void load(trail)}
+            >
+              <RefreshCw />
+            </button>
+          </div>
+          {items.length > 5 && (
+            <input
+              type="search"
+              aria-label="Filter folders"
+              placeholder="Filter folders…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          )}
+          <div
+            className="wh-folder-list"
+            key={current?.key || 'root'}
+            aria-label="Folders"
+            aria-busy={!!pending}
+          >
+            {pending ? (
+              <p role="status">{pending}</p>
+            ) : (
+              <>
+                {visible.map((item) => (
+                  <button key={item.key} type="button" onClick={() => void load([...trail, item])}>
+                    <Folder />
+                    <span>{item.label}</span>
+                    <ChevronRight />
+                  </button>
+                ))}
+                {!visible.length && (
+                  <p>
+                    {query
+                      ? 'No matching folders.'
+                      : current
+                        ? 'No subfolders to show.'
+                        : 'Choose a location on this computer to start browsing.'}
+                  </p>
+                )}
+                {more && (
+                  <button type="button" onClick={() => void load(trail, 'list', page + 1)}>
+                    Load more folders
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+          {error && <small role="alert">{error}</small>}
+          {current?.selectable && (
+            <button
+              type="button"
+              className="primary"
+              disabled={!!pending}
+              onClick={() => void load(trail, 'select')}
+            >
+              <FolderOpen /> Select this folder
+            </button>
+          )}
+          {!current && (
+            <button type="button" disabled={!!pending} onClick={() => void load([], 'pick')}>
+              <FolderOpen /> Choose a location on {machine.name}
+            </button>
+          )}
+          <small>
+            {current
+              ? 'Open a subfolder or select the current folder.'
+              : 'Choosing a location opens a folder picker on the worker computer.'}{' '}
+            Tracking begins after you add a source to a project.
+          </small>
+        </>
+      )}
+    </div>
+  )
+}

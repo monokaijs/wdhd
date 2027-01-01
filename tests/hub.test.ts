@@ -408,8 +408,12 @@ test(
       await dialog.getByRole('button', { name: 'Copy install command' }).click()
       await dialog.getByText('Copied', { exact: true }).waitFor()
       assert.equal(await page.evaluate(() => navigator.clipboard.readText()), command)
-      await dialog.getByRole('checkbox').check()
-      assert.equal(await dialog.locator('.wh-pair code').innerText(), command + ' --workspace ~/Projects')
+      await dialog.getByLabel('Folder access').selectOption({ label: 'Pick a location during install' })
+      assert.equal(await dialog.locator('.wh-pair code').innerText(), command + ' --pick')
+      await dialog
+        .getByLabel('Folder access')
+        .selectOption({ label: 'Browse local drives from the dashboard' })
+      assert.equal(await dialog.locator('.wh-pair code').innerText(), command + ' --browse')
       await send('pair', { code, host: 'New laptop' }, '')
       await dialog.getByText('New laptop paired').waitFor()
       await dialog.getByText('Open Projects').click()
@@ -472,8 +476,91 @@ test(
         assert.deepEqual(computer.projects, [])
         assert.deepEqual(computer.catalog.map((c: any) => c.label).sort(), ['Artwork', 'Notes'])
         assert.ok(!JSON.stringify(computer).includes(workspace))
-        for (const item of computer.catalog)
-          await send('owner/source', { ...assign, device: computer.id, source: item.key }, session)
+        const nested = join(workspace, 'Artwork', 'Presentation drafts')
+        mkdirSync(nested)
+        writeFileSync(join(nested, 'notes.md'), 'private note')
+        const list = { device, request: { action: 'list' } }
+        await send('owner/browse', list, managed.token, 401)
+        await send('owner/browse', { device, request: { action: 'list', key: '../' } }, session, 400)
+        const roots = await send('owner/browse', list, session)
+        assert.equal(roots.kind, 'list')
+        assert.deepEqual(
+          roots.items.map((f: any) => f.label),
+          ['workspace'],
+        )
+        const folders = await send(
+          'owner/browse',
+          { device, request: { action: 'list', key: roots.items[0].key } },
+          session,
+        )
+        assert.deepEqual(
+          folders.items.map((f: any) => f.label),
+          ['Artwork', 'Notes'],
+        )
+        assert.doesNotMatch(JSON.stringify(folders), /private|document.txt|node_modules/)
+        const missing = await send(
+          'owner/browse',
+          { device, request: { action: 'list', key: 'f'.repeat(64) } },
+          session,
+        )
+        assert.equal(missing.kind, 'error')
+        if (process.env.BROWSER_TEST) {
+          const browser = await chromium.launch({ channel: 'chrome' })
+          try {
+            const page = await browser.newPage({ viewport: { width: 1180, height: 820 } })
+            page.setDefaultTimeout(9000)
+            await page.addInitScript((token) => sessionStorage.setItem('wdhd-session', token), session)
+            await page.goto(url)
+            await page.getByRole('navigation').getByText('Projects').click()
+            await page.getByTitle('Sources for ' + p.name).click()
+            const dialog = page.getByRole('dialog')
+            await dialog.getByRole('combobox', { name: 'Computer' }).selectOption(device)
+            await dialog.getByText('Browse folders', { exact: true }).click()
+            const openFolder = (name: string) =>
+              dialog.locator('.wh-folder-list').getByRole('button', { name, exact: true }).click()
+            await openFolder('workspace')
+            await dialog.locator('.wh-folder-list').getByText('Artwork').waitFor()
+            if (process.env.BROWSE_SCREENSHOT)
+              await dialog.screenshot({ path: process.env.BROWSE_SCREENSHOT })
+            await openFolder('Artwork')
+            await dialog.getByText('Presentation drafts', { exact: true }).waitFor()
+            await dialog.getByTitle('Up one folder').click()
+            await openFolder('Artwork')
+            await openFolder('Presentation drafts')
+            await dialog.getByText('No subfolders to show.').waitFor()
+            await page.setViewportSize({ width: 390, height: 844 })
+            assert.equal(
+              await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+              true,
+            )
+            await dialog.getByText('Select this folder', { exact: true }).click()
+            await dialog.getByLabel('Folder or repository').waitFor()
+            assert.match(
+              await dialog.locator('select option:checked').last().innerText(),
+              /Presentation drafts/,
+            )
+            await dialog.getByLabel('Track from').fill('2023-01-01')
+            await dialog.getByRole('button', { name: 'Add source' }).click()
+            await dialog.getByTitle('Remove Presentation drafts').waitFor()
+          } finally {
+            await browser.close()
+          }
+        } else {
+          const sub = await send(
+            'owner/browse',
+            { device, request: { action: 'list', key: folders.items[0].key } },
+            session,
+          )
+          const chosen = await send(
+            'owner/browse',
+            { device, request: { action: 'select', key: sub.items[0].key } },
+            session,
+          )
+          assert.equal(chosen.source.label, 'Presentation drafts')
+          await send('owner/source', { ...assign, device, source: chosen.source.key }, session)
+        }
+        await send('owner/source', { ...assign, device, source: folders.items[1].key }, session)
+        assert.ok(!JSON.stringify(await client()).includes('Presentation drafts'))
         for (let i = 0; i < 14; i++) {
           await wait(2000)
           const data = await hub()

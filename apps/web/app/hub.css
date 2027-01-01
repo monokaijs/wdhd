@@ -820,3 +820,79 @@
   margin-block: 8px;
   user-select: all;
 }
+.hub .overlay section:has(.wh-folders) {
+  width: min(560px, 100%);
+}
+.wh-folders {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin-top: 16px;
+  gap: 12px;
+}
+.wh-folders strong,
+.wh-folder-nav,
+.wh-folder-nav span,
+.wh-folder-nav > div {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.wh-folder-nav > div {
+  flex: 1;
+  flex-wrap: wrap;
+}
+.wh-folder-nav .plain {
+  font-weight: 500;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-align: left;
+}
+.wh-folder-nav span:last-child .plain {
+  color: var(--text);
+}
+.wh-folder-list {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: auto;
+  max-height: min(39dvh, 340px);
+  min-height: 110px;
+  overscroll-behavior: contain;
+}
+.wh-folder-list p {
+  margin: 0;
+  text-align: center;
+  padding: 34px 16px;
+}
+.hub .wh-folder-list button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 10px;
+  min-height: 46px;
+  text-align: left;
+  justify-content: flex-start;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  white-space: normal;
+}
+.hub .wh-folder-list button + button {
+  border-top: 1px solid var(--line);
+}
+.wh-folder-list button span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.wh-folder-list button svg:first-child {
+  color: var(--accent);
+}
+.wh-folder-list button svg:last-child {
+  color: var(--muted);
+}
+.wh-pair select {
+  min-width: 0;
+  width: 100%;
+}

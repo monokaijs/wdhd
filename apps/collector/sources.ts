@@ -39,7 +39,7 @@ export function approve(
   }
   const approvals: Approval[] = store.get('approvals') || []
   store.put('approvals', [
-    ...approvals.filter((a) => a.value !== value),
+    ...approvals.filter((a) => a.value !== value || a.type !== type),
     { type, value, identities, token },
   ])
 }
@@ -66,7 +66,7 @@ export function catalog(store: Storage, secret: string) {
       choices.set(key, { offer: item.data, root, repo, identities: a.identities, token: a.token })
   }
   const approved: Approval[] = store.get('approvals') || []
-  for (const a of approved) {
+  for (const a of approved.sort((a, b) => Number(b.type === 'folder') - Number(a.type === 'folder'))) {
     try {
       if (a.type !== 'workspace') {
         add(a, a.value)

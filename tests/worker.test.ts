@@ -66,3 +66,45 @@ test('discovery only offers approved folders and repo labels, omits credentials 
   assert.doesNotMatch(JSON.stringify(offered), /private-token|author|workspace|secret|alias/)
   assert.ok(!catalog(store, 'another').has(offered[0].key))
 })
+
+test('browsing requires a local grant, rejects path injection and never lists files or symlinks', async (t) => {
+  const { FolderBrowser } = await import('../apps/collector/folders')
+  const { folderRequest } = await import('../packages/core/folders')
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'wdhd-pick-'))
+  const profile = join(dir, 'profile'),
+    workspace = join(dir, 'Work Items')
+  const db = new Storage(':memory:', randomBytes(32))
+  t.after(() => {
+    db.db.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  for (const name of [profile, join(workspace, 'Example'), join(workspace, '.hidden')])
+    mkdirSync(name, { recursive: true })
+  symlinkSync(profile, join(workspace, 'redirect'), 'junction')
+  const picker = new FolderBrowser(db, profile, 'local', async () => workspace)
+  const signal = new AbortController().signal
+  assert.equal(folderRequest.safeParse({ action: 'list', path: dir }).success, false)
+  assert.deepEqual(await picker.handle({ action: 'list' }, signal), {
+    kind: 'list',
+    items: [],
+    more: false,
+  })
+  const roots = await picker.handle({ action: 'pick' }, signal)
+  assert.equal(roots.kind, 'list')
+  if (roots.kind !== 'list') return
+  assert.equal(roots.items[0].label, 'Work Items')
+  const folders = await picker.handle({ action: 'list', key: roots.items[0].key }, signal)
+  assert.equal(folders.kind, 'list')
+  if (folders.kind !== 'list') return
+  assert.deepEqual(
+    folders.items.map((d) => d.label),
+    ['Example'],
+  )
+  assert.equal(catalog(db, 'local').size, 0)
+  const selected = await picker.handle({ action: 'select', key: folders.items[0].key }, signal)
+  assert.equal(selected.kind, 'selected')
+  assert.ok(!JSON.stringify(selected).includes(dir))
+  db.put('approvals', [])
+  db.put('locations', [])
+  assert.equal((await picker.handle({ action: 'select', key: folders.items[0].key }, signal)).kind, 'error')
+})
