@@ -1,5 +1,5 @@
 import { build } from 'esbuild'
-import { chmodSync, copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, readFileSync, copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
 await build({
   entryPoints: ['apps/collector/worker.ts'],
   platform: 'node',
@@ -20,7 +20,7 @@ if (process.argv.includes('--package')) {
     JSON.stringify(
       {
         name: 'wdhd-worker',
-        version: '0.1.0',
+        version: JSON.parse(readFileSync('apps/collector/worker-release.json', 'utf8')).version,
         private: true,
         engines: { node: '>=22.16' },
         bin: { 'wdhd-worker': './wdhd-worker.cjs' },

@@ -26,7 +26,7 @@ import { pair } from '../apps/collector/connector'
 const database = process.env.WDHD_TEST_DB
 test(
   'owner hub, standalone worker, client isolation and remote controls',
-  { skip: !database, timeout: 55000 },
+  { skip: !database, timeout: 90000 },
   async (t) => {
     const key = randomBytes(32).toString('hex'),
       url = 'http://127.0.0.1:18791'
@@ -315,6 +315,39 @@ test(
       assert.equal(feed.latest.title, names && titles ? title : undefined)
       assert.doesNotMatch(JSON.stringify(feed), /private work notes/)
     }
+    const setupCode = (await send('owner/invite', {}, session)).code
+    const managed = await pair(url, setupCode)
+    assert.deepEqual(managed.projects, [])
+    const poll = () =>
+      send(
+        'worker/poll',
+        {
+          ack: false,
+          local: false,
+          scanned: 0,
+          issue: false,
+          version: 'desktop',
+          catalog: [{ kind: 'Folder', key: 'b'.repeat(64), label: 'Design files' }],
+        },
+        managed.token,
+      )
+    await poll()
+    await send('owner/rename', { id: managed.device, name: 'Studio Mac' }, session)
+    const assign = { device: managed.device, project: p.id, source: 'b'.repeat(64), start: '2023-01-01' }
+    await send('owner/source', { ...assign, source: 'c'.repeat(64) }, session, 400)
+    await send('owner/source', assign, managed.token, 401)
+    const binding = await send('owner/source', assign, session)
+    await send('owner/source', assign, session, 400)
+    assert.equal((await poll()).bindings[0].id, binding.id)
+    const report = { ...p, updates: [], sessions: [] }
+    const body = { stream: binding.id, report, rev: 1 }
+    await send('worker/sync', body, second.token, 403)
+    await send('worker/sync', { ...body, report: { ...report, id: randomUUID() } }, managed.token, 403)
+    await send('worker/sync', body, managed.token)
+    await send('owner/remove-source', binding, session)
+    await send('worker/sync', body, managed.token, 403)
+    assert.equal((await poll()).bindings.length, 0)
+    assert.ok(!JSON.stringify(await client()).includes('Design files'))
     if (process.env.BROWSER_TEST) {
       const b = await chromium.launch({ channel: 'chrome' })
       t.after(() => b.close())
@@ -347,23 +380,40 @@ test(
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
       await page.setViewportSize({ width: 1180, height: 820 })
       await page.getByRole('button', { name: 'Workers', exact: true }).click()
+      await page.getByTitle('Rename Studio Mac').click()
+      await page.getByLabel('Computer name').fill('Studio Two')
+      await page.getByText('Save name').click()
+      await page.getByTitle('Rename Studio Two').waitFor()
+      await page.getByRole('navigation').getByText('Projects').click()
+      await page.getByTitle('Sources for ' + p.name).click()
+      await page.getByLabel('Folder or repository').selectOption('b'.repeat(64))
+      await page.getByText('Add source', { exact: true }).click()
+      await page.getByTitle('Remove Design files').waitFor()
+      page.once('dialog', (d) => d.accept())
+      await page.getByTitle('Remove Design files').click()
+      await page.getByTitle('Remove Design files').waitFor({ state: 'detached' })
+      await page.getByTitle('Close', { exact: true }).click()
+      await page.getByRole('button', { name: 'Workers', exact: true }).click()
       await page.getByRole('button', { name: 'Pair computer', exact: true }).click()
-      await page.getByLabel('Computer name').fill('New browser worker')
-      await page.getByLabel(p.name).check()
-      await page.getByText('Generate code').click()
       const dialog = page.getByRole('dialog')
       await dialog.getByText('Copy code', { exact: true }).waitFor()
       const command = await dialog.locator('.wh-pair code').innerText()
       assert.match(
         command,
-        /^npx --yes https:\/\/codeload\.github\.com\/monokaijs\/wdhd\/tar\.gz\/[a-f0-9]{40} setup http:\/\/127\.0\.0\.1:18791$/,
+        /^npx --yes https:\/\/codeload\.github\.com\/monokaijs\/wdhd\/tar\.gz\/[a-f0-9]{40} install http:\/\/127\.0\.0\.1:18791$/,
       )
       assert.ok(!command.includes(await dialog.locator('.hub-result > code').innerText()))
       await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
       await dialog.getByRole('button', { name: 'Copy command' }).click()
       await dialog.getByText('Copied', { exact: true }).waitFor()
       assert.equal(await page.evaluate(() => navigator.clipboard.readText()), command)
-      await page.getByTitle('Close', { exact: true }).click()
+      await send(
+        'pair',
+        { code: await dialog.locator('.hub-result > code').innerText(), host: 'New laptop' },
+        '',
+      )
+      await dialog.getByText('New laptop paired').waitFor()
+      await dialog.getByText('Open Projects').click()
       await page.setViewportSize({ width: 820, height: 1180 })
       await page.getByText('Manual work', { exact: true }).first().click()
       await page.getByText('Log work').click()
@@ -377,6 +427,75 @@ test(
       const link = await page.locator('code').textContent()
       await page.goto(link!)
       await page.locator('.ds-board').waitFor()
+    }
+    if (existsSync('out/wdhd-worker.cjs')) {
+      const dir = mkdtempSync(join(realpathSync(tmpdir()), 'wdhd-background-'))
+      const profile = join(dir, 'profile'),
+        workspace = join(dir, 'workspace')
+      const env = { ...process.env, WDHD_HOME: profile, npm_config_cache: join(dir, 'npm') }
+      const local = join(process.cwd(), 'out/wdhd-worker.cjs')
+      async function cli(action: string, input = '') {
+        const [exe, ...args] =
+          process.env.WDHD_TEST_PACKAGE && action === 'install'
+            ? ['npx', '--yes', process.env.WDHD_TEST_PACKAGE]
+            : [process.execPath, local]
+        const cmd = spawn(exe, [...args, action, url], { cwd: dir, env, stdio: ['pipe', 'pipe', 'pipe'] })
+        let log = ''
+        cmd.stdout.on('data', (c) => (log += c))
+        cmd.stderr.on('data', (c) => (log += c))
+        cmd.stdin.end(input)
+        assert.equal((await once(cmd, 'exit'))[0], 0, log)
+        return log
+      }
+      try {
+        for (const name of ['Notes', 'Artwork', '.private', 'node_modules']) {
+          mkdirSync(join(workspace, name), { recursive: true })
+          writeFileSync(join(workspace, name, 'document.txt'), 'private note')
+        }
+        const code = (await send('owner/invite', {}, session)).code
+        const log = await cli('install', code + '\n' + workspace + '\n')
+        assert.match(log, /running in the background/)
+        const computer = (await hub()).machines.find((m: any) => m.catalog.length === 2)
+        assert.ok(computer?.seen && computer.name && computer.version)
+        assert.deepEqual(computer.projects, [])
+        assert.deepEqual(computer.catalog.map((c: any) => c.label).sort(), ['Artwork', 'Notes'])
+        assert.ok(!JSON.stringify(computer).includes(workspace))
+        for (const item of computer.catalog)
+          await send('owner/source', { ...assign, device: computer.id, source: item.key }, session)
+        for (let i = 0; i < 14; i++) {
+          await wait(2000)
+          const data = await hub()
+          const sources = data.sources.filter((s: any) => s.device === computer.id)
+          if (sources[0]?.report.updates.length) break
+        }
+        const latestHub = await hub()
+        const merged = latestHub.sources.filter((s: any) => s.device === computer.id)
+        assert.equal(merged.length, 1)
+        assert.ok(merged[0].report.updates.length)
+        assert.ok(!JSON.stringify(merged).includes('private note'))
+        assert.equal(
+          (
+            await pool.query(
+              'select count(*) as n from ' +
+                schema +
+                '.worker_sources s join ' +
+                schema +
+                '.reports r on s.id=r.device where s.device=$1',
+              [computer.id],
+            )
+          ).rows[0].n,
+          '2',
+        )
+        await cli('pause')
+        await wait(900)
+        const storage = new Storage(join(profile, 'activity.db'), readFileSync(join(profile, 'local.key')))
+        assert.equal(storage.data.localPause, true)
+        storage.db.close()
+      } finally {
+        if (existsSync(join(profile, 'worker.cjs'))) await cli('uninstall')
+        assert.ok(!existsSync(join(profile, 'service.pid')))
+        rmSync(dir, { recursive: true, force: true })
+      }
     }
     await send('owner/logout', {}, session)
     await send('owner/hub', undefined, session, 401)

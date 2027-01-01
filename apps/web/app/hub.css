@@ -798,3 +798,25 @@
     font-size: 16px;
   }
 }
+.wh-sources {
+  margin-top: 16px;
+  overflow-wrap: anywhere;
+}
+.wh-sources form {
+  display: grid;
+  gap: 12px;
+  padding-top: 12px;
+}
+.wh-sources label {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+}
+.wh-sources :is(select, input) {
+  min-width: 0;
+  width: 100%;
+}
+.wh-sources details code {
+  margin-block: 8px;
+  user-select: all;
+}

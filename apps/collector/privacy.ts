@@ -17,7 +17,7 @@ export function canonical(root: string) {
     throw Error('Select a specific project folder')
   return f
 }
-export function excluded(p: Project, file: string) {
+export function excluded(p: Pick<Project, 'exclude'>, file: string) {
   return (
     /(^|[/\\])(?:\.|node_modules$|node_modules[/\\]|dist\b|target\b|build\b|vendor\b|coverage\b|id_rsa|id_ed25519)|credential|secret|password|token|\.(?:pem|key|pfx|p12|jks|db|sqlite|keystore|kdbx)$/i.test(
       file,

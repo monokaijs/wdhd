@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { createInterface } from 'node:readline/promises'
-import { existsSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs'
+import { rmSync, existsSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { homedir } from 'node:os'
 import Fastify from 'fastify'
@@ -8,6 +8,9 @@ import { z } from 'zod'
 import { day, minute } from '../../packages/core/index'
 import { Storage } from './storage'
 import { pair, type Connection } from './connector'
+import { approve } from './sources'
+import { install, stop, supervise } from './service'
+import { update, version } from './updates'
 import { Agent } from './agent'
 import { canonical, contains } from './privacy'
 
@@ -22,7 +25,13 @@ const projects = z.array(
   }),
 )
 
-async function configure(store: Storage, file: string, server: string, interactive: boolean) {
+async function configure(
+  store: Storage,
+  file: string,
+  server: string,
+  interactive: boolean,
+  background = false,
+) {
   let c: Connection | undefined = store.get('connection')
   if ((c || existsSync(file)) && (!interactive || !c || c.server !== server || c.revoked))
     throw Error('This folder already has a worker. Use a new WDHD_HOME for another pairing.')
@@ -50,6 +59,27 @@ async function configure(store: Storage, file: string, server: string, interacti
         exclude: '',
       }))
       writeFileSync(file, JSON.stringify(template, null, 2), { flag: 'wx', mode: 0o600 })
+    }
+    if (background) {
+      if (!store.get('approvals')) {
+        console.log(
+          'Choose a workspace whose immediate folder names can appear in your private hub. Only folders you attach in Projects will be monitored.',
+        )
+        while (true) {
+          const dir = await ask('Workspace directory, e.g. ~/Projects (Enter to skip): ')
+          if (!dir) {
+            store.put('approvals', [])
+            break
+          }
+          try {
+            approve(store, path.dirname(file), 'workspace', dir)
+            break
+          } catch {
+            console.error('Choose a valid workspace separate from your home and worker profile.')
+          }
+        }
+      }
+      return
     }
     if (!interactive) {
       console.log('Paired. Edit ' + file + ' to choose local folders and start dates, then run start.')
@@ -104,25 +134,102 @@ async function main() {
   const file = path.join(folder, 'projects.json'),
     key = path.join(folder, 'local.key')
   const cmd = process.argv[2] || 'start'
-  if (!['pair', 'setup', 'start'].includes(cmd) || (cmd !== 'start' && !process.argv[3]))
-    throw Error('Use setup SERVER_ORIGIN, pair SERVER_ORIGIN or start')
+  if (cmd === 'version') return console.log(version)
+  if (
+    ![
+      'pair',
+      'setup',
+      'start',
+      'install',
+      'service',
+      'run',
+      'pause',
+      'resume',
+      'uninstall',
+      'folder',
+      'workspace',
+      'repo',
+      'clear-sources',
+    ].includes(cmd) ||
+    (['pair', 'setup', 'install'].includes(cmd) && !process.argv[3])
+  )
+    throw Error(
+      'Use install SERVER_ORIGIN, workspace PATH, folder PATH, repo URL AUTHOR, clear-sources, pause, resume or uninstall',
+    )
   mkdirSync(folder, { recursive: true, mode: 0o700 })
+  const control = path.join(folder, 'privacy')
+  if (cmd === 'service') return supervise(folder)
+  if (cmd === 'uninstall') {
+    if (!existsSync(path.join(folder, 'worker.cjs'))) throw Error('No installed worker in this profile.')
+    await stop(folder)
+    for (const name of ['worker.cjs', 'previous.cjs', 'next.cjs'])
+      rmSync(path.join(folder, name), { force: true })
+    console.log('Worker stopped and login startup removed. Local history and pairing retained in ' + folder)
+    return
+  }
+  if (cmd === 'pause' || cmd === 'resume') {
+    writeFileSync(control, cmd)
+    console.log('Local ' + cmd + ' requested.')
+    return
+  }
   if (!existsSync(key)) writeFileSync(key, randomBytes(32), { mode: 0o600, flag: 'wx' })
   const store = new Storage(path.join(folder, 'activity.db'), readFileSync(key))
-  if (cmd !== 'start') {
-    await configure(store, file, process.argv[3], cmd === 'setup')
+  if (cmd === 'folder' || cmd === 'workspace' || cmd === 'repo' || cmd === 'clear-sources') {
+    if (!store.get('connection')) throw Error('Install the worker first.')
+    if (cmd === 'clear-sources') {
+      writeFileSync(control, 'pause')
+      store.put('approvals', [])
+      console.log('Local pause requested. Resume after approving replacement sources.')
+    } else
+      approve(
+        store,
+        folder,
+        cmd,
+        process.argv[3] || '',
+        process.argv[4],
+        cmd === 'repo' ? process.env.WDHD_REPO_TOKEN : undefined,
+      )
+    console.log('Source permissions updated. Refresh Projects after the next check-in.')
+    return
+  }
+  if (cmd !== 'start' && cmd !== 'run') {
+    if (cmd === 'install')
+      console.log(
+        'Installing WDHD for this user with background monitoring, login startup and signed automatic updates.',
+      )
+    await configure(store, file, process.argv[3], cmd !== 'pair', cmd === 'install')
+    if (cmd === 'install') {
+      store.db.close()
+      return install(folder)
+    }
     if (cmd === 'pair') return
   }
   const c: Connection = store.get('connection')
   if (!c || c.revoked) throw Error('Pair this worker first. Use a new WDHD_HOME if previously revoked.')
   const entries = projects.parse(JSON.parse(readFileSync(file, 'utf8'))).filter((p) => p.root.trim())
-  if (!entries.length) throw Error('Enter at least one local folder in ' + file)
+  if (cmd !== 'run' && !entries.length) throw Error('Enter at least one local folder in ' + file)
   const allowed = new Set(entries.map((v) => v.id))
   if (allowed.size !== entries.length) throw Error('Duplicate project ID')
-  store.data.projects = store.data.projects.filter((p) => allowed.has(p.id))
+  const oldIds = new Set(Object.values(c.map))
+  store.data.projects = store.data.projects.filter(
+    (p) => allowed.has(p.id) || (cmd === 'run' && !oldIds.has(p.id)),
+  )
   c.map = Object.fromEntries(entries.map((v) => [v.id, v.id]))
   store.put('connection', c)
   const a = new Agent(store, folder)
+  if (cmd === 'run') {
+    a.connector.version = version
+    const privacy = () => {
+      if (!existsSync(control)) return
+      const action = readFileSync(control, 'utf8')
+      if (action === 'pause' || action === 'resume') {
+        a.setPause(action === 'pause', false)
+        rmSync(control, { force: true })
+      }
+    }
+    privacy()
+    setInterval(privacy, 500)
+  }
   await a.connector.poll(true)
   if (a.connector.status?.revoked) throw Error('Worker access revoked.')
   for (const entry of entries) {
@@ -166,7 +273,8 @@ async function main() {
     }
     if (state === 'revoked') process.exit(0)
   }
-  console.log('WDHD worker running. Press Ctrl+C to quit. Type pause or resume to change local privacy.')
+  if (cmd !== 'run')
+    console.log('WDHD worker running. Press Ctrl+C to quit. Type pause or resume to change local privacy.')
   if (process.stdin.isTTY)
     createInterface({ input: process.stdin }).on('line', (line) => {
       if (line === 'pause' || line === 'resume') {
@@ -174,6 +282,26 @@ async function main() {
         void cycle()
       }
     })
+  if (cmd === 'run') {
+    writeFileSync(path.join(folder, 'ready'), version)
+    let updating = false
+    async function check() {
+      if (updating || a.scanning.size) return
+      updating = true
+      try {
+        if (await update(folder)) {
+          store.save()
+          process.exit(75)
+        }
+      } catch {
+        console.warn('Worker update unavailable. Keeping the current version.')
+      } finally {
+        updating = false
+      }
+    }
+    setTimeout(check, 60000)
+    setInterval(check, 3600000)
+  }
   await cycle()
   setInterval(cycle, 10000)
   setInterval(() => a.tick(), 15000)

@@ -3,13 +3,26 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { Pool } from 'pg'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { mergeReports, reportSchema, Report, hour, defaults } from '../../packages/core/index'
+import { mergeReports, reportSchema, Report, day, defaults } from '../../packages/core/index'
 import { snapshot } from '../../packages/core/desk'
-import { identity, manualSchema, Manual } from '../../packages/core/hub'
+import { identity, manualSchema, Manual, offer, sourceRequest, type Binding } from '../../packages/core/hub'
 
 const hash = (s: string) => createHash('sha256').update(s).digest('hex')
 const secret = () => randomBytes(32).toString('base64url')
 const bearer = (req: FastifyRequest) => req.headers.authorization?.match(/^Bearer (.+)$/)?.[1] || ''
+const computerName = z
+  .string()
+  .trim()
+  .max(64)
+  .regex(/^[^\p{C}]*$/u)
+async function bindings(sql: Pool, device?: string): Promise<Binding[]> {
+  return (
+    await sql.query(
+      'select id,device,source,project,start_date as start,zone,exclude,label,kind from worker_sources where active and ($1::uuid is null or device=$1)',
+      [device ?? null],
+    )
+  ).rows
+}
 export async function reports(sql: Pool, id?: string, personal = false) {
   const [sources, meta, entries] = await Promise.all([
     sql.query('select body from reports where $1::uuid is null or id=$1 order by updated', [id ?? null]),
@@ -50,7 +63,16 @@ export async function registerHub(
   await sql.query(`
  ALTER TABLE projects ADD COLUMN IF NOT EXISTS profile jsonb;
  CREATE TABLE IF NOT EXISTS invites(code text primary key,name text not null,projects uuid[] not null,expires timestamptz);
+ ALTER TABLE invites ADD COLUMN IF NOT EXISTS device uuid DEFAULT gen_random_uuid();
  CREATE TABLE IF NOT EXISTS workers(id uuid primary key,token text unique,name text,projects uuid[],seen timestamptz,paused boolean default false,local boolean default false,ack boolean default false,scan integer default 0,scanned integer default 0,issue boolean default false);
+ ALTER TABLE workers ADD COLUMN IF NOT EXISTS catalog jsonb NOT NULL DEFAULT '[]';
+ ALTER TABLE workers ADD COLUMN IF NOT EXISTS version text NOT NULL DEFAULT '';
+ CREATE TABLE IF NOT EXISTS worker_sources(
+   id uuid primary key, device uuid references workers(id) not null, source text not null,
+   project uuid references projects(id) not null, start_date text not null, zone text not null,
+   exclude text not null, label text not null, kind text not null, active boolean not null default true
+ );
+ CREATE UNIQUE INDEX IF NOT EXISTS worker_source_active ON worker_sources(device,source) WHERE active;
  CREATE TABLE IF NOT EXISTS manual_work(id uuid primary key,project uuid references projects(id),body jsonb not null,shared boolean not null);
  CREATE TABLE IF NOT EXISTS displays(slot int primary key,token text unique,names boolean,zone text);
  ALTER TABLE displays ADD COLUMN IF NOT EXISTS titles boolean NOT NULL DEFAULT false;
@@ -64,19 +86,47 @@ export async function registerHub(
   })
   server.get('/v1/owner/hub', async (req) => {
     const projects = await reports(sql, undefined, true)
-    const sources = (await sql.query('select device,body from reports order by updated desc')).rows.map(
-      (row) => ({ device: row.device, report: row.body }),
-    )
+    const linked = await bindings(sql)
+    const grouped = new Map<string, { device: string; reports: Report[] }>()
+    for (const row of (
+      await sql.query(
+        'select coalesce(s.device,r.device) as device,r.body from reports r left join worker_sources s on s.id=r.device order by r.updated',
+      )
+    ).rows) {
+      const key = row.device + ':' + row.body.id
+      const group = grouped.get(key) || { device: row.device, reports: [] as Report[] }
+      group.reports.push(row.body)
+      grouped.set(key, group)
+    }
+    const sources = Array.from(grouped.values(), (g) => ({
+      device: g.device,
+      report: mergeReports(g.reports),
+    }))
     const machines = (
       await sql.query(
-        'select id,name,projects,paused,local,ack,issue,scan>scanned as "scanPending",token is null as revoked, coalesce(floor(extract(epoch from seen)*1000),0)::float8 as seen from workers order by name',
+        'select id,name,projects,catalog,version,paused,local,ack,issue,scan>scanned as "scanPending",token is null as revoked, coalesce(floor(extract(epoch from seen)*1000),0)::float8 as seen from workers order by name',
       )
     ).rows
     const manual = (
       await sql.query("select body from manual_work order by (body->>'start')::bigint desc")
     ).rows.map((r) => r.body)
     const display = (await sql.query('select 1 from displays')).rowCount === 1
-    return { username: session(req)?.username, projects, machines, manual, display, sources }
+    for (const machine of machines)
+      machine.projects = [
+        ...new Set([
+          ...machine.projects,
+          ...linked.filter((v) => v.device === machine.id).map((v) => v.project),
+        ]),
+      ]
+    return {
+      username: session(req)?.username,
+      projects,
+      machines,
+      manual,
+      display,
+      sources,
+      bindings: linked,
+    }
   })
   server.post('/v1/owner/project', async (req) => {
     const v = identity.parse(req.body)
@@ -106,8 +156,8 @@ export async function registerHub(
   server.post('/v1/owner/invite', async (req) => {
     const { name, projects } = z
       .object({
-        name: z.string().trim().min(1).max(64),
-        projects: z.array(z.string().uuid()).min(1).max(100),
+        name: computerName.default(''),
+        projects: z.array(z.string().uuid()).max(100).default([]),
       })
       .parse(req.body)
     if (
@@ -117,29 +167,56 @@ export async function registerHub(
       throw Error()
     const code = randomBytes(10).toString('hex')
     await sql.query('delete from invites where expires<now()')
-    await sql.query("insert into invites values($1,$2,$3,now()+interval '10 minutes')", [
-      hash(code),
-      name,
-      projects,
-    ])
-    return { code }
+    const invitation = await sql.query(
+      "insert into invites(code,name,projects,expires) values($1,$2,$3,now()+interval '10 minutes') returning device",
+      [hash(code), name, projects],
+    )
+    return { code, device: invitation.rows[0].device }
   })
   server.post('/v1/pair', { config: { rateLimit: { max: 10, timeWindow: 60000 } } }, async (req, res) => {
-    const { code } = z.object({ code: z.string().min(12).max(128) }).parse(req.body)
-    const device = randomUUID(),
-      token = secret()
+    const { code, host } = z
+      .object({ code: z.string().min(12).max(128), host: computerName.default('') })
+      .parse(req.body)
+    const token = secret()
     const row = (
       await sql.query(
-        `with claimed as (delete from invites where code=$1 and expires>now() returning name,projects)
- insert into workers(id,token,name,projects) select $2,$3,name,projects from claimed returning projects`,
-        [hash(code), device, hash(token)],
+        `with claimed as (delete from invites where code=$1 and expires>now() returning name,projects,device)
+ insert into workers(id,token,name,projects) select device,$2,coalesce(nullif(name,''),nullif($3,''),'Computer'),projects from claimed returning id,projects`,
+        [hash(code), hash(token), host],
       )
     ).rows[0]
     if (!row) return res.code(401).send()
     const projects = await Promise.all(
       row.projects.map(async (id: string) => identity.parse((await reports(sql, id))[0])),
     )
-    return { device, token, projects }
+    return { device: row.id, token, projects }
+  })
+  server.post('/v1/owner/rename', async (req) => {
+    const { id, name } = z.object({ id: z.string().uuid(), name: computerName.min(1) }).parse(req.body)
+    const r = await sql.query('update workers set name=$2 where id=$1 and token is not null', [id, name])
+    if (!r.rowCount) throw Error()
+    return { ok: true }
+  })
+  server.post('/v1/owner/source', async (req) => {
+    const v = sourceRequest.parse(req.body)
+    const project = identity.parse((await reports(sql, v.project))[0])
+    if (v.start > day(Date.now(), project.zone)) throw Error()
+    const r = await sql.query(
+      `insert into worker_sources(id,device,source,project,start_date,zone,exclude,label,kind)
+      select $1,w.id,$3,$4,$5,$6,$7,c->>'label',c->>'kind'
+      from workers w cross join lateral jsonb_array_elements(w.catalog) c
+      where w.id=$2 and w.token is not null and c->>'key'=$3
+      and (c->>'kind'<>'Desktop' or (c->>'since'=$5 and $7='')) returning id`,
+      [randomUUID(), v.device, v.source, v.project, v.start, project.zone, v.exclude],
+    )
+    if (!r.rowCount) throw Error()
+    return r.rows[0]
+  })
+  server.post('/v1/owner/remove-source', async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.body)
+    const r = await sql.query('update worker_sources set active=false where id=$1 and active', [id])
+    if (!r.rowCount) throw Error()
+    return { ok: true }
   })
   server.post('/v1/owner/control', async (req) => {
     const { id, action } = z
@@ -149,10 +226,11 @@ export async function registerHub(
       pause: 'paused=true',
       resume: 'paused=false',
       rescan: 'scan=scan+1',
-      revoke: 'token=null, paused=true',
+      revoke: "token=null, paused=true, catalog='[]'",
     }[action]
     const r = await sql.query('update workers set ' + change + ' where id=$1 and token is not null', [id])
     if (!r.rowCount) throw Error()
+    if (action === 'revoke') await sql.query('update worker_sources set active=false where device=$1', [id])
     return { ok: true }
   })
   server.post('/v1/worker/poll', async (req, res) => {
@@ -162,19 +240,56 @@ export async function registerHub(
         ack: z.boolean(),
         scanned: z.number().int().nonnegative(),
         issue: z.boolean(),
+        catalog: z.array(offer).max(1000).optional(),
+        version: z.string().max(32).optional(),
       })
       .parse(req.body)
     const r = await sql.query(
-      'update workers set seen=now(),local=$2,ack=$3,scanned=least(scan,$4),issue=$5 where token=$1 returning paused,scan',
-      [hash(bearer(req)), v.local, v.ack, v.scanned, v.issue],
+      'update workers set seen=now(),local=$2,ack=$3,scanned=least(scan,$4),issue=$5,catalog=coalesce($6::jsonb,catalog),version=coalesce($7,version) where token=$1 returning id,paused,scan',
+      [
+        hash(bearer(req)),
+        v.local,
+        v.ack,
+        v.scanned,
+        v.issue,
+        v.catalog && JSON.stringify(v.catalog),
+        v.version,
+      ],
     )
-    return r.rows[0] || res.code(401).send()
+    if (!r.rows[0]) return res.code(401).send()
+    const { id, paused, scan } = r.rows[0]
+    return { paused, scan, bindings: v.version ? await bindings(sql, id) : undefined }
   })
   server.post('/v1/worker/sync', async (req, res) => {
-    const { report, rev } = z
-      .object({ report: reportSchema, rev: z.number().int().positive() })
+    const { report, rev, stream } = z
+      .object({
+        report: reportSchema,
+        rev: z.number().int().positive(),
+        stream: z.string().uuid().optional(),
+      })
       .parse(req.body)
     const auth = hash(bearer(req))
+    if (stream) {
+      const r = await sql.query(
+        `insert into reports(id,device,rev,body)
+        select s.project,s.id,$3,$4::jsonb || coalesce(p.profile, '{}'::jsonb) from worker_sources s
+        join workers w on w.id=s.device join projects p on p.id=s.project
+        where w.token=$1 and not w.paused and s.active and s.project=$2 and s.id=$5
+        on conflict(id,device) do update set rev=excluded.rev,body=excluded.body,updated=now() where reports.rev<excluded.rev`,
+        [auth, report.id, rev, report, stream],
+      )
+      if (
+        !r.rowCount &&
+        !(
+          await sql.query(
+            'select 1 from worker_sources s join workers w on w.id=s.device where w.token=$1 and not w.paused and s.active and s.project=$2 and s.id=$3',
+            [auth, report.id, stream],
+          )
+        ).rowCount
+      )
+        return res.code(403).send()
+      return { ok: true }
+    }
     const row = (
       await sql.query('select id from workers where token=$1 and $2=any(projects) and not paused', [
         auth,

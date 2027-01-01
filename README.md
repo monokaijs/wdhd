@@ -4,7 +4,7 @@ A single-owner work tracker for macOS and Windows with a separately hosted proje
 
 ## Work hub, remote workers and iPad
 
-See [the hosting and pairing guide](HOSTING.md) for deployment, standalone workers, desktop pairing, manual time and the read-only Desk display. The server root is the owner dashboard. Use the same hub project on each computer and pair using a one-time code. Under **Manual work**, log meetings and other work without a computer. Manual descriptions and time stay out of customer reports by default.
+See [the hosting and pairing guide](HOSTING.md) for deployment, standalone workers, desktop pairing, manual time and the read-only Desk display. The server root is the owner dashboard. Pair each computer once under **Workers**, then attach its approved folders and repositories under **Projects → Sources**. The standalone worker runs in the background and installs signed updates automatically. Under **Manual work**, log meetings and other work without a computer. Manual descriptions and time stay out of customer reports by default.
 
 Open **Desk display** from the desktop sidebar, or use the hub's tablet button for a cross-device display. Tap the black clock face for dimming, name masking and detailed charts. The sample version is available at http://127.0.0.1:4173/#desk while the preview is running.
 

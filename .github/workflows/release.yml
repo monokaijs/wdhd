@@ -155,3 +155,44 @@ jobs:
           esac
           gh release create "v$RELEASE_VERSION" out/release/* --target "$GITHUB_SHA" \
             --title "WDHD $RELEASE_VERSION" --generate-notes "${flags[@]}"
+
+  worker-update:
+    if: inputs.release_type == 'stable'
+    needs: publish
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: worker-dist
+          path: out/worker-package
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: packages-server
+          path: out/release
+      - name: Sign the tested worker for automatic updates
+        env:
+          WDHD_WORKER_SIGNING_KEY: ${{ secrets.WDHD_WORKER_SIGNING_KEY }}
+        run: |
+          if [ -z "$WDHD_WORKER_SIGNING_KEY" ]; then
+            echo "::warning::No worker signing key configured. Publish the signed worker feed locally."
+            exit 0
+          fi
+          node scripts/sign-worker.mjs --release
+      - name: Publish a newer signed worker
+        working-directory: out/worker-package
+        run: |
+          git add package.json wdhd-worker.cjs update.json
+          git update-index --chmod=+x wdhd-worker.cjs
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Publish worker from $GITHUB_SHA"
+          git push origin HEAD:refs/heads/worker-dist

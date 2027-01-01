@@ -26,7 +26,22 @@ await sql.query(`
  CREATE TABLE IF NOT EXISTS jobs(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),project uuid,payload jsonb,answer text,created timestamptz DEFAULT now(),claimed uuid);
 `)
 const server = Fastify({ bodyLimit: 16 * 1024 * 1024, trustProxy: process.env.TRUST_PROXY === 'true' })
-await server.register(rateLimit, { max: 120, timeWindow: 60000 })
+await server.register(rateLimit, {
+  max: 120,
+  timeWindow: 60000,
+  // Computers behind one router should not use up the owner's dashboard request budget.
+  keyGenerator(req) {
+    const route = req.routeOptions.url || ''
+    const group = route.startsWith('/v1/worker/')
+      ? 'worker'
+      : route.startsWith('/v1/owner/')
+        ? 'owner'
+        : route.startsWith('/v1/')
+          ? 'api'
+          : 'static'
+    return req.ip + ':' + group
+  },
+})
 server.setErrorHandler((e: any, _req, res) =>
   res
     .code(e.statusCode || 400)

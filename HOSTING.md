@@ -21,32 +21,36 @@ Optional customer chat for projects created in the hub uses HUB_AI_PROVIDER set 
 
 ## Connect each computer
 
-1. In the hub create a project or reuse an existing one. Use the same project for the same work on all computers. Select **Workers → Pair computer**. Name the computer and check only its allowed projects.
-2. The code works once and expires after ten minutes. Use it with either the desktop app or the standalone worker below.
-3. The worker checks in every ten seconds when available. Use the overview filter to inspect one computer or the combined totals. Machines behind NAT initiate outbound connections. No inbound worker port or remote shell is needed.
-4. From Workers, choose **Pause**, **Resume**, **Rescan** or **Revoke**. Rescan requests another scan from each assigned start date. Control changes take effect on check-in. An offline worker may continue collecting locally. Revoking removes server access immediately and keeps historical entries. A remote resume cannot clear a local privacy pause. Re-pair to change the project grant.
-
-### Desktop app
-
-Create local projects with the folders, repositories, tracking dates, exclusions and AI provider you want. Go to **Worker**, enter the HTTPS server origin and code, then map each hub project to the correct local project. Save the mapping. This sends only filtered reports. Local folder paths, credential values and raw evidence stay outside the hub reports.
-
-Worker pairing and the older owner-key sync under AI & server are separate modes. Use one mode per desktop. Manage client links in the hub for paired workers. The legacy owner-key connection is for a trusted administrator desktop and supports the Codex chat relay.
+1. In **Workers → Pair computer**, copy the install command. Run it in Terminal or PowerShell on the computer you want to connect. You need Node.js 22.16+ with npm. No project is required. Each computer gets its own single-use code, valid for ten minutes.
+2. Paste the code when prompted. Choose a workspace such as `~/Projects`. Its immediate folder names will be visible in the owner dashboard. Choose an empty line to skip discovery. Your computer appears under its hostname. Use **Rename** to change it.
+3. Create a project or open an existing one. Under **Projects → Sources** choose a computer and folder or repository, select the first day to include, add exclusions if needed and choose **Add source**. Repeat for each source, including sources on other computers. One source can be attached to only one project at once. The worker checks in every ten seconds. Removing a source stops new uploads and keeps previously recorded history.
+4. **Workers** provides pause, resume, rescan and revoke. A remote resume cannot clear a local privacy pause. Revoking disables access immediately. A disconnected computer may continue collecting locally until it checks in again.
 
 ### Standalone worker
 
-Use **Workers → Pair computer → Generate code**. On the computer you want to connect, use **Copy command** and run it in Terminal or PowerShell with Node.js 22.16+ and npm installed. The command uses npx to fetch a specific worker build from GitHub. Git is optional for local Git history.
+The install command downloads a pinned GitHub package, copies the worker into `~/.wdhd/worker` and starts it in the background. Close the terminal once startup is confirmed. The default profile uses a macOS LaunchAgent, a Linux systemd user service or a Windows logon task. If login startup is unavailable the installer reports session-only operation. A custom `WDHD_HOME` always uses session-only mode and disables shared editor signals.
 
-1. Enter the one-time code when prompted. Keep it out of commands and shell history.
-2. Enter each project's local folder and the earliest date to include. Press Enter at the folder prompt to skip a project or at the date prompt to start today. The worker starts after you select at least one folder.
-3. Use the same command to restart with the saved profile. If you skipped all projects or interrupted setup, rerun it to finish choosing folders.
+For an older foreground worker, stop it with Ctrl+C and run the new **Workers** install command once. It reuses the pairing and keeps existing project mappings. For a manual installation, download the worker under **Other ways to connect** and run `node wdhd-worker.cjs install https://work.example.com` with your hub origin.
 
-To change the settings, stop the worker and edit `~/.wdhd/worker/projects.json`. Each `root` is an absolute path and `start` is a date such as `2026-10-01`. Leave unused roots empty. On Windows forward slashes work in JSON. Optionally set `identities` to comma-separated author emails or names and `exclude` to comma-separated substrings to skip. Keep the supplied IDs.
+The following local commands work with the default profile in bash, zsh and PowerShell. Replace the example paths, URL and author with your own.
 
-If GitHub is unavailable, use **Workers → Other ways to connect → Download worker** and run `node wdhd-worker.cjs setup https://work.example.com` with your own hub origin. To review exclusions before collection, use `node wdhd-worker.cjs pair https://work.example.com`, edit the generated settings, then run `node wdhd-worker.cjs start`.
+```sh
+node "$HOME/.wdhd/worker/worker.cjs" workspace "$HOME/Projects"
+node "$HOME/.wdhd/worker/worker.cjs" folder "$HOME/Work/Design"
+node "$HOME/.wdhd/worker/worker.cjs" repo "https://github.com/example/project" "my-author"
+node "$HOME/.wdhd/worker/worker.cjs" pause
+node "$HOME/.wdhd/worker/worker.cjs" resume
+node "$HOME/.wdhd/worker/worker.cjs" clear-sources
+node "$HOME/.wdhd/worker/worker.cjs" uninstall
+```
 
-Keep the process running while working. In an interactive terminal type pause or resume and press Enter. Ctrl+C exits. The default profile also accepts local editor, shell and Codex signals through the optional helpers. Use one collector per OS user. The standalone worker monitors file changes, local history and installed helper signals. It does not sample system idle time, run model inference or fetch hosted Git APIs. Use the desktop worker for those features.
+Run only the command you need. A workspace offers up to 1,000 immediate directories, skipping hidden folders, symlinks and common build and dependency folders. Use `folder` for a single folder or nested repository. Local Git history requires Git and an author identity. Use `repo` for GitHub.com or GitLab.com hosted history. Private repository access uses `WDHD_REPO_TOKEN` in the local environment when approving the repository. Clear that variable afterwards. Source labels and the hostname are visible to the owner. Local paths, access tokens and file contents stay on the worker. Only filtered activity is uploaded. Client reports do not include the source catalog.
 
-Protect the worker directory. Its local encryption key and database are stored together under the current OS account. The local key requires the same file protections as the data. Use a fresh WDHD_HOME directory to pair a replacement instance after revocation. Custom profile directories disable the shared editor and shell endpoint. Keep old profiles until any unsynced work is accounted for.
+Installed workers check for signed GitHub updates a minute after startup and hourly afterwards. Automatic restarts retain the pairing and local privacy state. `clear-sources` requests a local pause and clears discovery approvals. Remove obsolete attachments under Projects, approve replacement folders locally and resume. `uninstall` stops the service and removes automatic startup while retaining the local history and credentials. Revoke the computer in Workers to invalidate access. Protect the profile directory and use a fresh profile for a revoked pairing.
+
+### Desktop app
+
+In the updated desktop app create local projects with the tracking dates, repositories and exclusions you want. Open **Worker**, enter the hub origin and pairing code. The hub can select these project names under **Projects → Sources**. Older desktop builds with manual mappings retain their existing grants. Desktop pairing and legacy owner-key sync are separate modes. Use one mode per desktop.
 
 ## Manual work
 

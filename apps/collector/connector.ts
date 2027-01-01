@@ -1,3 +1,6 @@
+import { hostname } from 'node:os'
+import { catalog, reconcile, type Route } from './sources'
+import { offer } from '../../packages/core/hub'
 import type { Agent } from './agent'
 import { projection } from './privacy'
 import { grant, instruction, type Grant } from '../../packages/core/hub'
@@ -7,6 +10,7 @@ export type Connection = Grant & {
   server: string
   map: Record<string, string>
   scanned: number
+  desktop?: boolean
   revoked?: boolean
 }
 export async function pair(server: string, code: string): Promise<Connection> {
@@ -22,13 +26,21 @@ export async function pair(server: string, code: string): Promise<Connection> {
     redirect: 'error',
     signal: AbortSignal.timeout(15000),
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ code: code.trim() }),
+    body: JSON.stringify({
+      code: code.trim(),
+      host: hostname()
+        .replace(/[\p{C}]/gu, '')
+        .slice(0, 64),
+    }),
   })
   if (!response.ok) throw Error('Code expired or invalid. Create another pairing code in the hub.')
   return { ...grant.parse(await response.json()), server, map: {}, scanned: 0 }
 }
 
 export class Connector {
+  version = ''
+  private issue = false
+  private initial = true
   private busy = false
   private sent = new Map<string, number>()
   private connected = false
@@ -55,6 +67,7 @@ export class Connector {
     if (b.op === 'worker-pair') {
       if (this.connection || a.settings.server) throw Error('Disconnect the existing server first')
       this.connection = await pair(b.server, b.code)
+      if (!this.connection.projects.length && b.offerProjects) this.connection.desktop = true
     } else if (b.op === 'worker-map') {
       const c = this.connection
       if (!c) throw Error('Pair a worker first')
@@ -112,22 +125,52 @@ export class Connector {
       return r.json()
     }
     try {
-      const projects = heartbeatOnly
+      const projects: Route[] = heartbeatOnly
         ? []
         : Object.entries(c.map).map(([remote, id]) => ({ remote, p: a.find(id) }))
       const ack = !!a.data.remotePause
+      const choices = this.version && !a.paused ? catalog(a.store, c.token) : new Map()
+      const desktop =
+        c.desktop && !a.paused
+          ? a.data.projects.flatMap((p) => {
+              const r = offer.safeParse({ key: p.id, label: p.name, kind: 'Desktop', since: p.start })
+              return r.success ? [r.data] : []
+            })
+          : []
+      const version = this.version || (c.desktop ? 'desktop' : undefined)
       const command = instruction.parse(
         await send('poll', {
           ack,
           local: a.locallyPaused,
           scanned: c.scanned,
-          issue: !projects.length || projects.some(({ p }) => p.status.startsWith('Scan incomplete')),
+          version,
+          catalog:
+            version && !a.paused
+              ? [...desktop, ...Array.from(choices.values(), (s) => s.offer)]
+              : undefined,
+          issue: this.issue || projects.some(({ p }) => p.status.startsWith('Scan incomplete')),
         }),
       )
       abort.throwIfAborted()
       this.connected = true
       if (command.paused !== ack) a.setPause(command.paused, true)
-      if (a.paused || heartbeatOnly) return
+      if (a.paused || ack || heartbeatOnly) return
+      if (version && command.bindings) {
+        const links = command.bindings.filter((b) => b.device === c.device)
+        const routes = c.desktop
+          ? links
+              .filter((b) => desktop.some((d) => d.key === b.source))
+              .map((b) => ({ remote: b.project, stream: b.id, p: a.find(b.source) }))
+          : await reconcile(a, choices, links, Object.values(c.map))
+        this.issue =
+          routes.length !== links.length || routes.some((r) => r.p.status.startsWith('Scan incomplete'))
+        projects.push(...routes)
+        if (this.initial && this.version) {
+          this.initial = false
+          a.track()
+          for (const { p } of routes) void a.scan(p).catch(() => {})
+        }
+      }
       if (command.scan > c.scanned && projects.length && !a.scanning.size) {
         for (const { p } of projects) {
           p.lastScan = 0
@@ -137,13 +180,13 @@ export class Connector {
         c.scanned = command.scan
         a.store.put('connection', c)
       }
-      for (const { p, remote } of projects) {
+      for (const { p, remote, stream } of projects) {
         if (a.paused || abort.aborted) return
-        if (this.sent.get(remote) === p.rev) continue
+        if (this.sent.get(stream || remote) === p.rev) continue
         const rev = p.rev,
           report = projection(a.view(p), a.deny(p), a.data.privacy)
-        await send('sync', { rev, report: { ...report, id: remote } })
-        this.sent.set(remote, rev)
+        await send('sync', { rev: Math.max(1, rev), stream, report: { ...report, id: remote } })
+        this.sent.set(stream || remote, rev)
       }
     } catch {
       this.connected = false

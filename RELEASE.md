@@ -51,21 +51,26 @@ The macOS jobs sign Node and the application with hardened runtime, send the bun
 - **Mac** — download the arm64 ZIP for Apple Silicon or x64 ZIP for Intel. Extract WDHD and move it into Applications. The .app.tar.gz files are the OTA payloads.
 - **Windows** — run the x64 setup executable. Without Authenticode, Windows can warn about an unknown publisher.
 - **Desktop OTA** — the tray menu offers **Check for updates…**. Release builds check after 30 seconds and every 12 hours. By default, WDHD asks before downloading and restarting. Check **Install updates automatically** to allow unattended updates and restarts. Development builds have no feed or trusted key. Install a release build once to enroll. Test with two successive versions on both operating systems.
-- **Server and worker** — extract WDHD-server.zip and follow [HOSTING.md](HOSTING.md). The Docker build runs in CI. The deployment archive contains build sources, not a registry image. To update a standalone worker, stop it and run the new command from Workers with the same profile. For a manual installation, replace wdhd-worker.cjs and restart.
+- **Server and worker** — extract WDHD-server.zip and follow [HOSTING.md](HOSTING.md). The Docker build runs in CI. The deployment archive contains build sources, not a registry image. Installed standalone workers download signed updates automatically. Older foreground workers need one installation using the new command under Workers.
 - **Integrations** — WDHD-integrations.zip contains the editor extension, shell hooks and Slack manifest. Follow README.md in that archive.
 
 Use SHA256SUMS to check downloads. Desktop OTA verifies the Tauri signature automatically. Build credentials stay on the release runners. A normal update check sends no project details to GitHub.
 
 See the [Tauri updater guide](https://v2.tauri.app/plugin/updater/) and [macOS signing guide](https://v2.tauri.app/distribute/sign/macos/) for key and certificate setup.
 
-## Update the GitHub pairing command
+## Sign and publish worker updates
 
-The hub pins the standalone package to a commit on the `worker-dist` branch. Updating the desktop release does not change that pin. To publish a new worker build, start in a clean checkout of the main branch with dependencies installed and tests passing.
+Bump `version` in `apps/collector/worker-release.json` for each worker release. Keep the embedded public key unchanged. Workers read `update.json` and the bundle from the public `worker-dist` branch. They verify the Ed25519 signature over the version and SHA-256 digest, check the downloaded bytes, run a version check and keep the previous bundle for startup rollback.
+
+Stable releases publish a newer worker automatically if the release environment has `WDHD_WORKER_SIGNING_KEY` containing the matching PKCS#8 PEM. Drafts and prereleases leave the worker feed alone. Without that secret, sign locally using the private file `out/worker-signing.key`. Keep a secure backup outside the repository before cleaning build output. Never include that file in an artifact.
+
+To publish locally, use a clean checkout with dependencies installed, tests passing and the signing key available. Skip the clone if the branch is already checked out and current.
 
 ```sh
 git clone --single-branch --branch worker-dist https://github.com/monokaijs/wdhd.git out/worker-package
 node scripts/worker.mjs --package
-git -C out/worker-package add package.json wdhd-worker.cjs
+node scripts/sign-worker.mjs
+git -C out/worker-package add package.json wdhd-worker.cjs update.json
 git -C out/worker-package update-index --chmod=+x wdhd-worker.cjs
 git -C out/worker-package diff --cached --stat
 git -C out/worker-package commit -m "Update standalone worker"

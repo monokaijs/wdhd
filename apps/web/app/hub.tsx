@@ -4,6 +4,7 @@ import { format } from 'date-fns'
 import {
   Activity,
   Download,
+  FolderPlus,
   Monitor,
   Clock3,
   Link2,
@@ -25,7 +26,7 @@ import {
   CalendarDays,
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
-import { calendar, duration, total, palette, hour, type State } from '../../../packages/core/index'
+import { calendar, duration, total, palette, hour, day, type State } from '../../../packages/core/index'
 import type { HubData, Machine, Manual } from '../../../packages/core/hub'
 import { Chart } from './charts'
 import { WorkspaceFrame, Access, Password, OverviewBanner, type Page } from './workspace'
@@ -36,7 +37,7 @@ const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 const session = 'wdhd-session'
 const online = (m: Machine) => !m.revoked && Date.now() - m.seen < 35000
 
-type Modal = 'project' | 'invite' | 'manual' | 'display' | 'share'
+type Modal = 'sources' | 'rename' | 'project' | 'invite' | 'manual' | 'display' | 'share'
 async function api(route: string, token: string, body?: unknown) {
   const r = await fetch('/v1/' + route, {
     headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
@@ -68,14 +69,14 @@ export function RemoteDesk({ token }: { token: string }) {
 }
 
 const workerPackage =
-  'https://codeload.github.com/monokaijs/wdhd/tar.gz/3e3177bfe9d0502c39c30bb90d709789ecc1eff5'
+  'https://codeload.github.com/monokaijs/wdhd/tar.gz/1d825ea20ded836c815386add53cacfcb1ebaa8b'
 
 function PairCommand() {
   const [status, setStatus] = useState('')
   const origin = location.origin
   if (!/^https:\/\/[a-z0-9.:[\]-]+$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin))
     return <p>Open the hub over HTTPS to pair a worker.</p>
-  const command = `npx --yes ${workerPackage} setup ${origin}`
+  const command = `npx --yes ${workerPackage} install ${origin}`
   return (
     <div className="wh-pair">
       <div className="between wrap">
@@ -97,10 +98,150 @@ function PairCommand() {
       </div>
       <code>{command}</code>
       <small>
-        Requires Node.js 22.16+ with npm. This downloads the worker from GitHub. Paste your code when
-        prompted, then choose folders and start dates. Keep the terminal open. Run the same command to
-        reconnect.
+        Requires Node.js 22.16+ with npm. Paste the code when prompted and choose a workspace. The worker
+        runs in the background and updates automatically. Attach folders in Projects → Sources.
       </small>
+    </div>
+  )
+}
+
+function ProjectSources({
+  data,
+  id,
+  busy,
+  submit,
+}: {
+  data: HubData
+  id: string
+  busy: boolean
+  submit: (route: string, body: unknown) => Promise<void>
+}) {
+  const [device, setDevice] = useState(''),
+    [key, setKey] = useState('')
+  const machines = data.machines.filter((m) => !m.revoked)
+  const attached = data.bindings.filter((b) => b.project === id)
+  const available = (m: Machine) =>
+    m.catalog.filter((c) => !data.bindings.some((b) => b.device === m.id && b.source === c.key))
+  const machine =
+    machines.find((m) => m.id === device) || machines.find((m) => available(m).length) || machines[0]
+  const options = machine ? available(machine) : []
+  const choice = options.find((c) => c.key === key) || options[0]
+  const today = day(Date.now(), data.projects.find((p) => p.id === id)!.zone)
+  return (
+    <div className="wh-sources">
+      {attached.map((b) => {
+        const m = machines.find((m) => m.id === b.device)
+        return (
+          <div className="hub-line" key={b.id}>
+            <FolderKanban size={18} />
+            <div className="grow">
+              <b>{b.label}</b>
+              <small>
+                {m?.name} · {b.kind} · from {b.start}
+              </small>
+              {!m?.catalog.some((c) => c.key === b.source) && <small>Unavailable on this computer</small>}
+              {b.exclude && <small>Excludes {b.exclude}</small>}
+            </div>
+            <button
+              className="icon"
+              title={'Remove ' + b.label}
+              disabled={busy}
+              onClick={() =>
+                confirm('Stop tracking this source? Recorded work will remain.') &&
+                void submit('remove-source', { id: b.id })
+              }
+            >
+              <Trash2 />
+            </button>
+          </div>
+        )
+      })}
+      {!machine ? (
+        <p>Pair a computer under Workers to add a folder or repository.</p>
+      ) : (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (!choice) return
+            const form = new FormData(e.currentTarget)
+            void submit('source', {
+              device: machine.id,
+              project: id,
+              source: choice.key,
+              start: choice.since || form.get('start'),
+              exclude: form.get('exclude') || '',
+            })
+          }}
+        >
+          <label>
+            Computer
+            <select
+              value={machine.id}
+              onChange={(e) => {
+                setDevice(e.target.value)
+                setKey('')
+              }}
+            >
+              {machines.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name} · {online(m) ? 'Online' : 'Offline'}
+                </option>
+              ))}
+            </select>
+          </label>
+          {choice ? (
+            <>
+              <label>
+                Folder or repository
+                <select value={choice.key} onChange={(e) => setKey(e.target.value)}>
+                  {options.map((c) => (
+                    <option key={c.key} value={c.key}>
+                      {c.label} · {c.kind}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {choice.since ? (
+                <small>Uses the desktop project's settings from {choice.since}.</small>
+              ) : (
+                <div key={choice.key}>
+                  <label>
+                    Track from
+                    <input name="start" type="date" required defaultValue={today} max={today} />
+                  </label>
+                  <label>
+                    Exclude paths containing
+                    <input name="exclude" maxLength={2000} placeholder="optional, comma-separated" />
+                  </label>
+                </div>
+              )}
+              <button disabled={busy} className="primary">
+                <FolderPlus /> Add source
+              </button>
+            </>
+          ) : (
+            <p>
+              {machine.catalog.length
+                ? 'All available sources are already attached.'
+                : 'No approved folders yet. Check that the worker is running and has a workspace.'}
+            </p>
+          )}
+          <details>
+            <summary>Make more sources available</summary>
+            <p>
+              On this computer, run the installed worker with a folder path, a workspace containing project
+              folders, or a GitHub or GitLab repository and your Git author.
+            </p>
+            <code>{'node "$HOME/.wdhd/worker/worker.cjs" folder "PATH"'}</code>
+            <code>{'node "$HOME/.wdhd/worker/worker.cjs" workspace "PATH"'}</code>
+            <code>{'node "$HOME/.wdhd/worker/worker.cjs" repo "HTTPS_URL" "AUTHOR"'}</code>
+            <small>
+              Only approved source names appear here. Paths, credentials and file contents stay on the
+              computer.
+            </small>
+          </details>
+        </form>
+      )}
     </div>
   )
 }
@@ -162,11 +303,14 @@ export function Hub() {
   useEffect(() => {
     if (!token) return
     void refresh()
-    const timer = setInterval(() => {
-      if (!document.hidden) void refresh()
-    }, 10000)
+    const timer = setInterval(
+      () => {
+        if (!document.hidden) void refresh()
+      },
+      modal === 'invite' ? 3000 : 10000,
+    )
     return () => clearInterval(timer)
-  }, [token])
+  }, [token, modal === 'invite'])
   async function download() {
     try {
       const r = await fetch('/v1/owner/download', {
@@ -199,10 +343,12 @@ export function Hub() {
     tell('')
     try {
       const r = await api('owner/' + route, token, body)
-      if (r.code) generated(r.code)
-      else if (r.token)
+      if (r.code) {
+        project(r.device)
+        generated(r.code)
+      } else if (r.token)
         generated(location.origin + (route === 'display' ? '/#display/' : '/#report/') + r.token)
-      else show(undefined)
+      else if (route !== 'source' && route !== 'remove-source') show(undefined)
       await refresh()
     } catch (e: any) {
       tell(e.message)
@@ -243,6 +389,7 @@ export function Hub() {
         u.at >= days[0].start &&
         [u.title, u.name, u.text].some((v) => v.toLowerCase().includes(filter.toLowerCase())),
     )
+  const paired = modal === 'invite' && machines.find((m) => m.id === target)
   const shareProject = data.projects.find((p) => p.id === target)
   const dateInput = (t: number) => format(t, "yyyy-MM-dd'T'HH:mm")
   const add = () => open('manual')
@@ -353,7 +500,7 @@ export function Hub() {
         )}
       </div>
       {projectRows.slice(0, tab === 'Overview' ? 5 : undefined).map((p) => (
-        <div className="hub-line" key={p.id}>
+        <div className="hub-line wrap" key={p.id}>
           <i className="dot" style={{ background: p.color }} />
           <div className="grow">
             <b>{p.name}</b>
@@ -366,6 +513,11 @@ export function Hub() {
             </small>
           </div>
           <span>{duration(total(p.sessions, days[0].start))}</span>
+          {tab === 'Projects' && (
+            <button title={'Sources for ' + p.name} onClick={() => open('sources', undefined, p.id)}>
+              <FolderPlus /> Sources · {data.bindings.filter((b) => b.project === p.id).length}
+            </button>
+          )}
           <button
             className={tab === 'Overview' ? 'icon' : ''}
             title={'Share ' + p.name}
@@ -504,7 +656,7 @@ export function Hub() {
             <section className="wh-intro">
               <div>
                 <h3>Set up your workspace</h3>
-                <p>Add a project, then pair a computer or log work away from the screen.</p>
+                <p>Pair a computer in Workers and attach its folders in Projects, or log time manually.</p>
               </div>
               <button className="primary" onClick={() => open('project')}>
                 Create project <ArrowUpRight />
@@ -650,9 +802,16 @@ export function Hub() {
           <div className="between wrap">
             <h3>Computers</h3>
             <div className="row wrap">
-              <button className="primary" onClick={() => open(projects.length ? 'invite' : 'project')}>
+              <button
+                className="primary"
+                disabled={busy}
+                onClick={() => {
+                  open('invite')
+                  void submit('invite', {})
+                }}
+              >
                 <Plus />
-                {projects.length ? 'Pair computer' : 'New project'}
+                Pair computer
               </button>
             </div>
           </div>
@@ -670,14 +829,12 @@ export function Hub() {
               <Download />
               Download worker
             </button>
-            <code>node wdhd-worker.cjs setup {location.origin}</code>
+            <code>node wdhd-worker.cjs install {location.origin}</code>
           </details>
           {!machines.length && (
             <div className="wh-empty">
               <Monitor />
-              {data.projects.length
-                ? 'No computers paired yet'
-                : 'Add a project before pairing a computer.'}
+              No computers paired yet
             </div>
           )}
           {machines.map((m) => {
@@ -687,7 +844,10 @@ export function Hub() {
                 <Monitor size={20} />
                 <div className="grow">
                   <b>{m.name}</b>
-                  <small>{m.projects.map(projectName).join(' · ')}</small>
+                  <small>
+                    {m.projects.map(projectName).join(' · ') || 'No sources attached'}
+                    {m.version && ' · ' + m.version}
+                  </small>
                   <small>
                     {m.revoked
                       ? 'Access revoked'
@@ -704,6 +864,10 @@ export function Hub() {
                 </div>
                 {!m.revoked && (
                   <div className="row wrap">
+                    <button title={'Rename ' + m.name} onClick={() => open('rename', undefined, m.id)}>
+                      <Pencil />
+                      Rename
+                    </button>
                     <button
                       title="View activity"
                       disabled={!devices.includes(m.id)}
@@ -781,6 +945,8 @@ export function Hub() {
               <h3>
                 {
                   {
+                    sources: 'Sources · ' + shareProject?.name,
+                    rename: 'Rename computer',
                     project: 'New project',
                     manual: edit ? 'Edit work' : 'Log work',
                     display: 'Tablet display',
@@ -800,7 +966,30 @@ export function Hub() {
                 <X />
               </button>
             </div>
-            {result ? (
+            {modal === 'sources' ? (
+              <ProjectSources data={data} id={target} busy={busy} submit={submit} />
+            ) : paired ? (
+              <div className="hub-result">
+                <strong role="status">
+                  <Check size={16} /> {paired.name} paired
+                </strong>
+                <small>
+                  {paired.seen
+                    ? 'Choose the sources to track in Projects.'
+                    : 'Finish setting up the workspace on this computer.'}
+                </small>
+                <button
+                  className="primary"
+                  onClick={() => {
+                    show(undefined)
+                    go('Projects')
+                  }}
+                >
+                  Open Projects
+                </button>
+                <button onClick={() => open('rename', undefined, paired.id)}>Rename computer</button>
+              </div>
+            ) : result ? (
               <div className="hub-result">
                 {modal === 'invite' ? (
                   <>
@@ -840,14 +1029,8 @@ export function Hub() {
                       color: v.color,
                       zone: zone(),
                     })
-                  if (modal === 'invite') {
-                    const projects = form.getAll('projects')
-                    if (!projects.length) {
-                      tell('Select at least one project.')
-                      return
-                    }
-                    void submit('invite', { name: v.name, projects })
-                  }
+                  if (modal === 'invite') void submit('invite', {})
+                  if (modal === 'rename') void submit('rename', { id: target, name: v.name })
                   if (modal === 'manual') {
                     const start = +new Date(v.start),
                       end = +new Date(v.end)
@@ -895,20 +1078,17 @@ export function Hub() {
                     </div>
                   </>
                 )}
-                {modal === 'invite' && (
-                  <>
-                    <label>
-                      Computer name
-                      <input autoFocus required name="name" placeholder="Office Mac" maxLength={64} />
-                    </label>
-                    <small>Only allow reports for these projects</small>
-                    {projects.map((p) => (
-                      <label key={p.id} className="desk-names">
-                        <input type="checkbox" name="projects" value={p.id} />
-                        {p.name}
-                      </label>
-                    ))}
-                  </>
+                {modal === 'rename' && (
+                  <label>
+                    Computer name
+                    <input
+                      autoFocus
+                      name="name"
+                      required
+                      maxLength={64}
+                      defaultValue={machines.find((m) => m.id === target)?.name}
+                    />
+                  </label>
                 )}
                 {modal === 'manual' && (
                   <>
@@ -1018,7 +1198,8 @@ export function Hub() {
                   {
                     {
                       project: 'Create project',
-                      invite: 'Generate code',
+                      rename: 'Save name',
+                      invite: busy ? 'Generating code…' : 'Generate code',
                       manual: 'Save entry',
                       display: 'Generate display link',
                       share: 'Create report link',
@@ -1041,13 +1222,17 @@ export function WorkerSettings({ state, act }: { state: State; act: (body: any) 
       <section>
         <h3>Pair with a work hub</h3>
         <p>
-          In your hosted dashboard, choose Workers → Pair computer. After pairing, assign a local project to
-          each destination. Remote controls are limited to pausing, resuming and rescanning.
+          Choose Workers → Pair computer in the hub. Pairing makes your desktop project names available
+          under Projects → Sources. Only attached projects send filtered activity.
         </p>
         <form
           onSubmit={(e) => {
             e.preventDefault()
-            void act({ op: 'worker-pair', ...Object.fromEntries(new FormData(e.currentTarget)) })
+            void act({
+              op: 'worker-pair',
+              offerProjects: true,
+              ...Object.fromEntries(new FormData(e.currentTarget)),
+            })
           }}
         >
           <label>
@@ -1089,12 +1274,16 @@ export function WorkerSettings({ state, act }: { state: State; act: (body: any) 
           </label>
         ))}
         <small>
-          Only filtered reports sync. To change a saved mapping, revoke access in the hub and pair again.
+          {w.projects.length
+            ? 'Only filtered reports sync.'
+            : 'Manage this computer’s sources under Projects in the hub.'}
         </small>
         <div className="row wrap">
-          <button disabled={w.revoked} className="primary">
-            Save mapping
-          </button>
+          {w.projects.length > 0 && (
+            <button disabled={w.revoked} className="primary">
+              Save mapping
+            </button>
+          )}
           <button
             type="button"
             onClick={() =>
