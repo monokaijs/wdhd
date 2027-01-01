@@ -49,7 +49,7 @@ server.addHook('onRequest', async (req, res) => {
   if (route?.startsWith('/v1/owner/') && !session(req) && !(legacyRoutes.has(route) && owner(req)))
     return res.code(401).send({ error: 'Unauthorized' })
 })
-const session = await registerAdmin(server, sql, key)
+const session = await registerAdmin(server, sql)
 await registerHub(server, sql, session)
 const wake = new WebSocketServer({ noServer: true, maxPayload: 128 })
 server.server.on('upgrade', (req, socket, head) => {

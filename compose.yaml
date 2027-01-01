@@ -18,6 +18,7 @@ services:
     environment:
       DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db/postgres
       PUBLIC_URL: https://${DOMAIN}
+      FIRST_ADMIN_IP: ${FIRST_ADMIN_IP:-}
       OWNER_KEY: ${OWNER_KEY:?set a random owner key}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       HUB_AI_PROVIDER: ${HUB_AI_PROVIDER:-off}

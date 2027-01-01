@@ -67,7 +67,7 @@ docker compose ps
 
 Caddy terminates TLS and proxies to Fastify. Postgres and certificate data use named volumes. Back up the database and environment securely. Only the proxy should be internet-facing. The health route is `/health`. For local server development, build the web app, set DATABASE_URL and OWNER_KEY in the environment, then run `pnpm server` on port 8787. Do not use a development database for production.
 
-On first visit, create an administrator using the setup code from OWNER_KEY. After that, the web hub uses username and password. See [hosting](HOSTING.md) for computer pairing.
+On first visit, choose a username and password for the administrator. For a public installation, restrict initial registration with FIRST_ADMIN_IP in .env. After that, the web hub uses username and password. See [hosting](HOSTING.md) for computer pairing.
 
 For the legacy desktop integration, follow these steps.
 

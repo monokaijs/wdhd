@@ -50,16 +50,16 @@ async function api(route: string, token: string, body?: unknown) {
       r.status === 401
         ? route === 'login'
           ? 'Incorrect username or password.'
-          : route === 'auth/setup'
-            ? 'Check your private setup link or setup code.'
-            : 'Sign in again'
-        : r.status === 409 && route === 'auth/setup'
-          ? 'Account already created.'
-          : r.status === 403 && route === 'owner/account'
-            ? 'Incorrect current password.'
-            : r.status === 429
-              ? 'Too many requests. Try again in a minute.'
-              : 'Could not save. Check the values and try again.',
+          : 'Sign in again'
+        : r.status === 403 && route === 'auth/setup'
+          ? 'Connect from the network used to deploy this hub to create the first admin.'
+          : r.status === 409 && route === 'auth/setup'
+            ? 'Account already created.'
+            : r.status === 403 && route === 'owner/account'
+              ? 'Incorrect current password.'
+              : r.status === 429
+                ? 'Too many requests. Try again in a minute.'
+                : 'Could not save. Check the values and try again.',
     )
   return r.json()
 }
@@ -181,8 +181,8 @@ export function Hub() {
     return (
       <Access
         message={error}
-        authenticate={async (setup, proof, values) => {
-          const r = await api(setup ? 'auth/setup' : 'login', setup ? proof : '', values)
+        authenticate={async (setup, values) => {
+          const r = await api(setup ? 'auth/setup' : 'login', '', values)
           startSession(r.token)
         }}
       />

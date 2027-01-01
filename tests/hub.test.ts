@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Pool } from 'pg'
-import { randomUUID, randomBytes, createHmac } from 'node:crypto'
+import { randomUUID, randomBytes } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import {
@@ -41,6 +41,7 @@ test(
       env: {
         ...process.env,
         PORT: '18791',
+        FIRST_ADMIN_IP: '127.0.0.1',
         HOST: '127.0.0.1',
         OWNER_KEY: key,
         DATABASE_URL: database,
@@ -60,7 +61,10 @@ test(
     async function send(route: string, body?: any, token = key, status = 200) {
       const r = await fetch(url + '/v1/' + route, {
         method: body ? 'POST' : 'GET',
-        headers: { Authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+        headers: {
+          ...(token ? { Authorization: 'Bearer ' + token } : {}),
+          'content-type': 'application/json',
+        },
         body: body ? JSON.stringify(body) : undefined,
       })
       assert.equal(r.status, status, route + ' failed (' + r.status + ')')
@@ -69,14 +73,13 @@ test(
     const username = 'Admin'
     const single = { username, password: 'x' }
     const credentials = { username, password: '  ' + '🚀'.repeat(4096) + 'z ' }
-    const proof = createHmac('sha256', key).update('wdhd/first-admin').digest('base64url')
     assert.equal((await send('auth/status')).setup, true)
-    await send('auth/setup', single, 'unauthorized', 401)
+    await send('auth/setup', { username, password: '' }, '', 400)
     await send('owner/hub', undefined, key, 401)
     await send('login', {}, key, 401)
-    const firstLogin = await send('auth/setup', single, proof)
+    const firstLogin = await send('auth/setup', single, '')
     assert.equal((await send('auth/status')).setup, false)
-    await send('auth/setup', credentials, proof, 409)
+    await send('auth/setup', credentials, '', 409)
     await send('auth/setup', credentials, key, 409)
     await send('owner/account', { ...credentials, currentPassword: 'no' }, firstLogin.token, 403)
     const secondLogin = await send('login', single, '')

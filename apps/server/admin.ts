@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { Pool } from 'pg'
 import { z } from 'zod'
@@ -29,13 +29,12 @@ async function passwordHash(password: string, salt: Buffer) {
     hashing--
   }
 }
-export async function registerAdmin(server: FastifyInstance, sql: Pool, ownerKey: string) {
+export async function registerAdmin(server: FastifyInstance, sql: Pool) {
   await sql.query(`CREATE TABLE IF NOT EXISTS hub_admin(
    singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
    username text NOT NULL, salt bytea NOT NULL, password_hash bytea NOT NULL
  )`)
   const sessions = new Map<string, { username: string; expires: number }>()
-  const setupCode = createHmac('sha256', ownerKey).update('wdhd/first-admin').digest('base64url')
   const current = async () =>
     (await sql.query<Admin>('select username,salt,password_hash from hub_admin where singleton')).rows[0]
   const session = (req: FastifyRequest) => {
@@ -53,9 +52,7 @@ export async function registerAdmin(server: FastifyInstance, sql: Pool, ownerKey
   server.get('/v1/auth/status', async () => ({ setup: !(await current()) }))
   server.post('/v1/auth/setup', limits, async (req, res) => {
     if (await current()) return res.code(409).send()
-    const proof = digest(bearer(req))
-    if (!timingSafeEqual(proof, digest(setupCode)) && !timingSafeEqual(proof, digest(ownerKey)))
-      return res.code(401).send()
+    if (process.env.FIRST_ADMIN_IP && req.ip !== process.env.FIRST_ADMIN_IP) return res.code(403).send()
     const { username, password } = credentials.parse(req.body)
     const salt = randomBytes(32)
     const result = await sql.query(

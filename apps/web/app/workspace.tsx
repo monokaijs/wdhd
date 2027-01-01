@@ -78,28 +78,20 @@ export function Access({
   authenticate,
   message,
 }: {
-  authenticate: (
-    setup: boolean,
-    proof: string,
-    values: { username: string; password: string },
-  ) => Promise<void>
+  authenticate: (setup: boolean, values: { username: string; password: string }) => Promise<void>
   message: string
 }) {
   const [setup, setSetup] = useState<boolean>(),
     [busy, wait] = useState(false),
     [error, tell] = useState('')
-  const [proof, clearProof] = useState(() =>
-    location.hash.startsWith('#setup/') ? location.hash.slice(7) : '',
-  )
   useEffect(() => {
-    if (proof) history.replaceState(null, '', location.pathname)
     fetch('/v1/auth/status', { cache: 'no-store' })
       .then(async (r) => {
         if (!r.ok) throw Error()
         setSetup((await r.json()).setup)
       })
       .catch(() => tell('Could not reach the hub. Reload to try again.'))
-  }, [proof])
+  }, [])
   return (
     <div className="hub hub-login">
       <section>
@@ -120,12 +112,11 @@ export function Access({
                 wait(true)
                 tell('')
                 try {
-                  await authenticate(setup, proof || String(form.get('proof') || ''), {
+                  await authenticate(setup, {
                     username: String(form.get('username')).trim(),
                     password,
                   })
                 } catch (e: any) {
-                  if (setup) clearProof('')
                   if (e.message === 'Account already created.') setSetup(false)
                   tell(e.message)
                 } finally {
@@ -133,17 +124,10 @@ export function Access({
                 }
               }}
             >
-              {setup && !proof && (
-                <label>
-                  Setup code
-                  <input name="proof" required type="password" autoComplete="off" />
-                  <small>Use the private setup link or enter the server owner key once.</small>
-                </label>
-              )}
               <label>
                 Username
                 <input
-                  autoFocus={!setup || !!proof}
+                  autoFocus
                   name="username"
                   autoComplete="username"
                   autoCapitalize="none"
