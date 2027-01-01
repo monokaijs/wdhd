@@ -63212,13 +63212,19 @@ var folderRequest = external_exports.discriminatedUnion("action", [
   }).strict(),
   external_exports.object({ action: external_exports.literal("select"), key }).strict(),
   external_exports.object({ action: external_exports.literal("pick") }).strict(),
+  external_exports.object({ action: external_exports.literal("request-access") }).strict(),
   external_exports.object({ action: external_exports.literal("cancel") }).strict(),
   external_exports.object({ action: external_exports.literal("status") }).strict()
 ]);
 var folderJob = external_exports.object({ id: external_exports.string().uuid(), request: folderRequest });
 var pickerState = external_exports.enum(["waiting", "cancelled", "ready", "unavailable", "denied"]);
 var folderReply = external_exports.discriminatedUnion("kind", [
-  external_exports.object({ kind: external_exports.literal("list"), items: external_exports.array(item).max(250), more: external_exports.boolean() }),
+  external_exports.object({
+    kind: external_exports.literal("list"),
+    items: external_exports.array(item).max(250),
+    more: external_exports.boolean(),
+    access: external_exports.enum(["ask", "off", "drives"]).optional()
+  }),
   external_exports.object({ kind: external_exports.literal("selected"), source: offer }),
   external_exports.object({ kind: external_exports.literal("picker"), state: pickerState }),
   external_exports.object({
@@ -63285,6 +63291,39 @@ function allowLocation(store, home, input2) {
   const saved = store.get("locations") || [];
   store.put("locations", [root, ...saved.filter((item2) => item2 !== root)]);
 }
+async function confirmDrives(signal) {
+  const message2 = "Allow the paired WDHD owner to browse folder names across local drives and choose folders to track? This permission stays on until disabled on this computer.";
+  const opts = { encoding: "utf8", signal, timeout: 9e4 };
+  if (process.platform === "win32") {
+    const script = `Add-Type -AssemblyName System.Windows.Forms
+$result = [System.Windows.Forms.MessageBox]::Show('${message2}', 'WDHD folder access', 'YesNo', 'Question', 'Button2', 'DefaultDesktopOnly')
+[Console]::WriteLine($result)`;
+    return (await run2("powershell.exe", ["-NoProfile", "-STA", "-Command", script], opts)).stdout.trim() === "Yes";
+  }
+  if (process.platform === "darwin") {
+    const script = `activate
+return button returned of (display dialog "${message2}" with title "WDHD folder access" buttons {"Deny", "Allow"} default button "Deny")`;
+    return (await run2("/usr/bin/osascript", ["-e", script], opts)).stdout.trim() === "Allow";
+  }
+  try {
+    await run2(
+      "zenity",
+      ["--question", "--default-cancel", "--title=WDHD folder access", "--text", message2],
+      opts
+    );
+    return true;
+  } catch (e) {
+    if (e.code === 1) return false;
+    if (e.code !== "ENOENT") throw e;
+    try {
+      await run2("kdialog", ["--yesno", message2, "--defaultno"], opts);
+      return true;
+    } catch (err) {
+      if (err.code === 1) return false;
+      throw err;
+    }
+  }
+}
 async function drives() {
   const roots = [await (0, import_promises.realpath)((0, import_node_os3.homedir)())];
   if (process.platform !== "win32") return [...roots, "/"];
@@ -63302,42 +63341,51 @@ async function drives() {
   ];
 }
 var FolderBrowser = class {
-  constructor(store, home, secret, pick2 = pickLocation) {
+  constructor(store, home, secret, pick2 = pickLocation, confirm = confirmDrives) {
     this.store = store;
     this.home = home;
     this.secret = secret;
     this.pick = pick2;
+    this.confirm = confirm;
   }
   store;
   home;
   secret;
   pick;
+  confirm;
   dialog;
   state = "cancelled";
   paths = /* @__PURE__ */ new Map();
   roots = [];
   permissions = "";
-  openPicker(signal) {
+  async openPicker(signal, access = false) {
     if (this.dialog) return;
+    if (access && this.store.get("browseDrives") !== void 0) {
+      this.state = this.store.get("browseDrives") ? "ready" : "denied";
+      return;
+    }
     const dialog = this.dialog = new AbortController();
     const cancel = AbortSignal.any([signal, dialog.signal, AbortSignal.timeout(91e3)]);
     this.state = "waiting";
-    void this.pick(cancel).then((dir) => {
-      if (cancel.aborted || !dir) {
+    try {
+      const choice = await (access ? this.confirm(cancel) : this.pick(cancel));
+      if (cancel.aborted || !choice) {
         this.state = "cancelled";
         return;
       }
-      try {
-        allowLocation(this.store, this.home, dir);
-        this.state = "ready";
-      } catch {
-        this.state = "denied";
-      }
-    }).catch(() => {
+      if (choice === true) {
+        if (this.store.get("browseDrives") === false) {
+          this.state = "denied";
+          return;
+        }
+        this.store.put("browseDrives", true);
+      } else allowLocation(this.store, this.home, choice);
+      this.state = "ready";
+    } catch {
       this.state = dialog.signal.aborted || signal.aborted ? "cancelled" : "unavailable";
-    }).finally(() => {
+    } finally {
       this.dialog = void 0;
-    });
+    }
   }
   entry(dir, label2) {
     if (!offer.shape.label.safeParse(label2).success || contains(this.home, dir)) return;
@@ -63353,8 +63401,9 @@ var FolderBrowser = class {
   async handle(req, signal) {
     try {
       signal.throwIfAborted();
-      if (req.action === "pick" || req.action === "status" || req.action === "cancel") {
-        if (req.action === "pick") this.openPicker(signal);
+      if (req.action === "request-access" || req.action === "pick" || req.action === "status" || req.action === "cancel") {
+        if (req.action === "request-access") void this.openPicker(signal, true);
+        if (req.action === "pick") void this.openPicker(signal);
         if (req.action === "cancel") {
           this.dialog?.abort();
           this.state = "cancelled";
@@ -63366,7 +63415,8 @@ var FolderBrowser = class {
         ...this.store.get("locations") || [],
         ...approved.filter((a) => a.type !== "repo").map((a) => a.value)
       ];
-      const whole = !!this.store.get("browseDrives");
+      const policy = this.store.get("browseDrives");
+      const whole = policy === true;
       const permissions = JSON.stringify([allowed2, whole]);
       if (permissions !== this.permissions || whole && req.action === "list" && !req.key && !req.page) {
         this.roots = [.../* @__PURE__ */ new Set([...allowed2, ...whole ? await drives() : []])];
@@ -63382,7 +63432,12 @@ var FolderBrowser = class {
           const item2 = this.entry(dir2, label2);
           if (item2) items.push(item2);
         }
-        return { kind: "list", items, more: this.roots.length > offset + 250 };
+        return {
+          kind: "list",
+          items,
+          more: this.roots.length > offset + 250,
+          access: whole ? "drives" : policy === false ? "off" : "ask"
+        };
       }
       const dir = this.paths.get(req.key);
       if (!dir || !this.roots.some((root) => contains(root, dir)))
@@ -63457,7 +63512,7 @@ var import_node_path5 = require("node:path");
 
 // apps/collector/worker-release.json
 var worker_release_default = {
-  version: "0.3.1",
+  version: "0.3.2",
   publicKey: "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAKCk4Ux+I6ug0zJyyHAZmxstq+qy5y2b8pKMP5/Txw70=\n-----END PUBLIC KEY-----\n"
 };
 
