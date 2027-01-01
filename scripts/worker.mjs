@@ -22,7 +22,7 @@ if (process.argv.includes('--package')) {
         name: 'wdhd-worker',
         version: JSON.parse(readFileSync('apps/collector/worker-release.json', 'utf8')).version,
         private: true,
-        engines: { node: '>=22.16' },
+        engines: { node: '>=22.13.1' },
         bin: { 'wdhd-worker': './wdhd-worker.cjs' },
       },
       null,

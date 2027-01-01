@@ -21,8 +21,8 @@ Optional customer chat for projects created in the hub uses HUB_AI_PROVIDER set 
 
 ## Connect each computer
 
-1. In **Workers → Pair computer**, copy the install command. Run it in Terminal or PowerShell on the computer you want to connect. You need Node.js 22.16+ with npm. No project is required. Each computer gets its own single-use code, valid for ten minutes.
-2. Paste the code when prompted. Choose a workspace such as `~/Projects`. Its immediate folder names will be visible in the owner dashboard. Choose an empty line to skip discovery. Your computer appears under its hostname. Use **Rename** to change it.
+1. In **Workers → Pair computer**, select **Copy install command**. Run it once in Terminal, Command Prompt or PowerShell on the computer you want to connect. It needs Node.js 22.13.1+ with npm. The command includes a single-use code valid for ten minutes. Keep it private because shell history and npm logs can retain the command.
+2. The worker pairs and starts in the background without prompts. To offer the immediate folders under `~/Projects`, check that option before copying. Otherwise a new installation shares no folders. You can approve a workspace or folder later with the local commands below. Your computer appears under its hostname. Use **Rename** to change it.
 3. Create a project or open an existing one. Under **Projects → Sources** choose a computer and folder or repository, select the first day to include, add exclusions if needed and choose **Add source**. Repeat for each source, including sources on other computers. One source can be attached to only one project at once. The worker checks in every ten seconds. Removing a source stops new uploads and keeps previously recorded history.
 4. **Workers** provides pause, resume, rescan and revoke. A remote resume cannot clear a local privacy pause. Revoking disables access immediately. A disconnected computer may continue collecting locally until it checks in again.
 

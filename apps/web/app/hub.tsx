@@ -69,37 +69,53 @@ export function RemoteDesk({ token }: { token: string }) {
 }
 
 const workerPackage =
-  'https://codeload.github.com/monokaijs/wdhd/tar.gz/1d825ea20ded836c815386add53cacfcb1ebaa8b'
+  'https://codeload.github.com/monokaijs/wdhd/tar.gz/471b36917c7307ec9e76c046acfa58695d284198'
 
-function PairCommand() {
+function PairCommand({ code }: { code: string }) {
+  const [workspace, setWorkspace] = useState(false)
   const [status, setStatus] = useState('')
   const origin = location.origin
   if (!/^https:\/\/[a-z0-9.:[\]-]+$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin))
     return <p>Open the hub over HTTPS to pair a worker.</p>
-  const command = `npx --yes ${workerPackage} install ${origin}`
+  if (!/^[a-f0-9]{20}$/.test(code)) return <p>Generate a new pairing command.</p>
+  const command = `npx --yes --node-options=--disable-warning=ExperimentalWarning ${workerPackage} install ${origin} ${code}${workspace ? ' --workspace ~/Projects' : ''}`
   return (
     <div className="wh-pair">
-      <div className="between wrap">
-        <strong>Run in Terminal or PowerShell</strong>
-        <button
-          type="button"
-          onClick={async () => {
-            try {
-              await navigator.clipboard.writeText(command)
-              setStatus('Copied')
-            } catch {
-              setStatus('Select the command to copy it')
-            }
-          }}
-        >
-          {status === 'Copied' ? <Check /> : <Copy />}
-          {status || 'Copy command'}
-        </button>
-      </div>
-      <code>{command}</code>
+      <strong>Run this once on the computer you want to pair</strong>
       <small>
-        Requires Node.js 22.16+ with npm. Paste the code when prompted and choose a workspace. The worker
-        runs in the background and updates automatically. Attach folders in Projects → Sources.
+        Use Terminal, Command Prompt or PowerShell with Node.js 22.13.1+ and npm. The worker starts in the
+        background and updates automatically.
+      </small>
+      <label className="desk-names">
+        <input
+          type="checkbox"
+          checked={workspace}
+          onChange={(e) => {
+            setWorkspace(e.target.checked)
+            setStatus('')
+          }}
+        />
+        Show folders from ~/Projects in the hub
+      </label>
+      <code>{command}</code>
+      <button
+        className="primary"
+        type="button"
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(command)
+            setStatus('Copied')
+          } catch {
+            setStatus('Select the command to copy it')
+          }
+        }}
+      >
+        {status === 'Copied' ? <Check /> : <Copy />}
+        {status || 'Copy install command'}
+      </button>
+      <small>
+        Includes a single-use code valid for 10 minutes. Keep the command private. It may remain in your
+        shell history.
       </small>
     </div>
   )
@@ -818,12 +834,11 @@ export function Hub() {
           <p>
             Workers check in every 10 seconds. A local privacy pause can only be cleared on the computer.
           </p>
-          <PairCommand />
           <details>
             <summary>Other ways to connect</summary>
             <p>
               Enter your code in the desktop app under Worker, or download the standalone file and run it
-              with Node.js 22.16+.
+              with Node.js 22.13.1+.
             </p>
             <button onClick={download}>
               <Download />
@@ -976,7 +991,7 @@ export function Hub() {
                 <small>
                   {paired.seen
                     ? 'Choose the sources to track in Projects.'
-                    : 'Finish setting up the workspace on this computer.'}
+                    : 'Waiting for the worker to start in the background.'}
                 </small>
                 <button
                   className="primary"
@@ -989,18 +1004,31 @@ export function Hub() {
                 </button>
                 <button onClick={() => open('rename', undefined, paired.id)}>Rename computer</button>
               </div>
+            ) : result && modal === 'invite' ? (
+              <div className="hub-result">
+                <PairCommand code={result} />
+                <details>
+                  <summary>Pair the desktop app manually</summary>
+                  <code>{result}</code>
+                  <button
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(result)
+                        copy(true)
+                      } catch {
+                        tell('Select and copy the code above.')
+                      }
+                    }}
+                  >
+                    {copied ? 'Copied' : 'Copy code'}
+                  </button>
+                </details>
+              </div>
             ) : result ? (
               <div className="hub-result">
-                {modal === 'invite' ? (
-                  <>
-                    <PairCommand />
-                    <strong>One-time pairing code · expires in 10 minutes</strong>
-                  </>
-                ) : (
-                  <div className="desk-qr">
-                    <QRCodeSVG value={result} size={200} marginSize={4} />
-                  </div>
-                )}
+                <div className="desk-qr">
+                  <QRCodeSVG value={result} size={200} marginSize={4} />
+                </div>
                 <code>{result}</code>
                 <button
                   onClick={async () => {
@@ -1013,7 +1041,7 @@ export function Hub() {
                   }}
                 >
                   {copied ? <Check /> : <Copy />}
-                  {copied ? 'Copied' : modal === 'invite' ? 'Copy code' : 'Copy'}
+                  {copied ? 'Copied' : 'Copy'}
                 </button>
               </div>
             ) : (

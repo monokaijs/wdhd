@@ -31,13 +31,16 @@ async function configure(
   server: string,
   interactive: boolean,
   background = false,
+  code?: string,
+  workspace?: string,
 ) {
   let c: Connection | undefined = store.get('connection')
   if ((c || existsSync(file)) && (!interactive || !c || c.server !== server || c.revoked))
     throw Error('This folder already has a worker. Use a new WDHD_HOME for another pairing.')
-  const terminal = createInterface({ input: process.stdin, output: process.stdout })
-  const lines = terminal[Symbol.asyncIterator]()
+  const terminal = code ? undefined : createInterface({ input: process.stdin, output: process.stdout })
+  const lines = terminal?.[Symbol.asyncIterator]()
   async function ask(prompt: string) {
+    if (!lines) throw Error('Unexpected interactive prompt')
     process.stdout.write(prompt)
     const line = await lines.next()
     if (line.done) throw Error('Setup interrupted. Run the command again to continue.')
@@ -46,7 +49,7 @@ async function configure(
   try {
     if (!c) {
       console.log('Pairing with ' + server)
-      c = await pair(server, await ask('One-time pairing code: '))
+      c = await pair(server, code ?? (await ask('One-time pairing code: ')))
       store.put('connection', c)
     }
     if (!existsSync(file)) {
@@ -61,6 +64,17 @@ async function configure(
       writeFileSync(file, JSON.stringify(template, null, 2), { flag: 'wx', mode: 0o600 })
     }
     if (background) {
+      if (code) {
+        if (!store.get('approvals')) store.put('approvals', [])
+        if (workspace) {
+          try {
+            approve(store, path.dirname(file), 'workspace', workspace)
+          } catch {
+            console.warn('Workspace unavailable. You can approve a folder later under Projects → Sources.')
+          }
+        }
+        return
+      }
       if (!store.get('approvals')) {
         console.log(
           'Choose a workspace whose immediate folder names can appear in your private hub. Only folders you attach in Projects will be monitored.',
@@ -123,7 +137,7 @@ async function configure(
       throw Error('No folders selected. Run the command again to choose folders.')
     writeFileSync(file, JSON.stringify(config, null, 2))
   } finally {
-    terminal.close()
+    terminal?.close()
   }
 }
 
@@ -197,7 +211,15 @@ async function main() {
       console.log(
         'Installing WDHD for this user with background monitoring, login startup and signed automatic updates.',
       )
-    await configure(store, file, process.argv[3], cmd !== 'pair', cmd === 'install')
+    const code = cmd === 'install' ? process.argv[4] : undefined
+    if (
+      code !== undefined &&
+      (!/^[a-f0-9]{20}$/.test(code) ||
+        (process.argv.length !== 5 &&
+          !(process.argv.length === 7 && process.argv[5] === '--workspace' && process.argv[6])))
+    )
+      throw Error('Copy a fresh install command from Workers → Pair computer.')
+    await configure(store, file, process.argv[3], cmd !== 'pair', cmd === 'install', code, process.argv[6])
     if (cmd === 'install') {
       store.db.close()
       return install(folder)

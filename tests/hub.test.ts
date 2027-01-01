@@ -396,22 +396,21 @@ test(
       await page.getByRole('button', { name: 'Workers', exact: true }).click()
       await page.getByRole('button', { name: 'Pair computer', exact: true }).click()
       const dialog = page.getByRole('dialog')
-      await dialog.getByText('Copy code', { exact: true }).waitFor()
+      await dialog.getByText('Copy install command', { exact: true }).waitFor()
       const command = await dialog.locator('.wh-pair code').innerText()
       assert.match(
         command,
-        /^npx --yes https:\/\/codeload\.github\.com\/monokaijs\/wdhd\/tar\.gz\/[a-f0-9]{40} install http:\/\/127\.0\.0\.1:18791$/,
+        /^npx --yes --node-options=--disable-warning=ExperimentalWarning https:\/\/codeload\.github\.com\/monokaijs\/wdhd\/tar\.gz\/[a-f0-9]{40} install http:\/\/127\.0\.0\.1:18791 [a-f0-9]{20}$/,
       )
-      assert.ok(!command.includes(await dialog.locator('.hub-result > code').innerText()))
+      const code = await dialog.locator('details code').textContent()
+      assert.ok(code && command.endsWith(' ' + code))
       await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
-      await dialog.getByRole('button', { name: 'Copy command' }).click()
+      await dialog.getByRole('button', { name: 'Copy install command' }).click()
       await dialog.getByText('Copied', { exact: true }).waitFor()
       assert.equal(await page.evaluate(() => navigator.clipboard.readText()), command)
-      await send(
-        'pair',
-        { code: await dialog.locator('.hub-result > code').innerText(), host: 'New laptop' },
-        '',
-      )
+      await dialog.getByRole('checkbox').check()
+      assert.equal(await dialog.locator('.wh-pair code').innerText(), command + ' --workspace ~/Projects')
+      await send('pair', { code, host: 'New laptop' }, '')
       await dialog.getByText('New laptop paired').waitFor()
       await dialog.getByText('Open Projects').click()
       await page.setViewportSize({ width: 820, height: 1180 })
@@ -434,17 +433,25 @@ test(
         workspace = join(dir, 'workspace')
       const env = { ...process.env, WDHD_HOME: profile, npm_config_cache: join(dir, 'npm') }
       const local = join(process.cwd(), 'out/wdhd-worker.cjs')
-      async function cli(action: string, input = '') {
+      async function cli(action: string, ...params: string[]) {
         const [exe, ...args] =
           process.env.WDHD_TEST_PACKAGE && action === 'install'
-            ? ['npx', '--yes', process.env.WDHD_TEST_PACKAGE]
-            : [process.execPath, local]
-        const cmd = spawn(exe, [...args, action, url], { cwd: dir, env, stdio: ['pipe', 'pipe', 'pipe'] })
+            ? [
+                'npx',
+                '--yes',
+                '--node-options=--disable-warning=ExperimentalWarning',
+                process.env.WDHD_TEST_PACKAGE,
+              ]
+            : ['node', '--disable-warning=ExperimentalWarning', local]
+        const cmd = spawn(exe, [...args, action, ...params], {
+          cwd: dir,
+          env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        })
         let log = ''
         cmd.stdout.on('data', (c) => (log += c))
         cmd.stderr.on('data', (c) => (log += c))
-        cmd.stdin.end(input)
-        assert.equal((await once(cmd, 'exit'))[0], 0, log)
+        assert.equal((await once(cmd, 'exit'))[0], 0, log.replaceAll(params[1] || 'unused', '[code]'))
         return log
       }
       try {
@@ -452,9 +459,14 @@ test(
           mkdirSync(join(workspace, name), { recursive: true })
           writeFileSync(join(workspace, name, 'document.txt'), 'private note')
         }
-        const code = (await send('owner/invite', {}, session)).code
-        const log = await cli('install', code + '\n' + workspace + '\n')
+        const { code, device } = await send('owner/invite', {}, session)
+        const log = await cli('install', url, code)
+        assert.ok(!log.includes(code))
+        assert.doesNotMatch(log, /One-time pairing code|Workspace directory|ExperimentalWarning|EBADENGINE/)
         assert.match(log, /running in the background/)
+        assert.deepEqual((await hub()).machines.find((m: any) => m.id === device).catalog, [])
+        await send('pair', { code }, '', 401)
+        await cli('install', url, code, '--workspace', workspace)
         const computer = (await hub()).machines.find((m: any) => m.catalog.length === 2)
         assert.ok(computer?.seen && computer.name && computer.version)
         assert.deepEqual(computer.projects, [])
