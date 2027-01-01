@@ -192,7 +192,7 @@ export class FolderBrowser {
       selectable: path.dirname(dir) !== dir && !contains(dir, homedir()) && !contains(dir, this.home),
     }
   }
-  async handle(req: FolderRequest, signal: AbortSignal): Promise<FolderReply> {
+  async handle(req: FolderRequest, signal: AbortSignal, managedDrives = false): Promise<FolderReply> {
     try {
       signal.throwIfAborted()
       // A native dialog can outlive several hub requests. Never block the folder relay on it.
@@ -210,13 +210,24 @@ export class FolderBrowser {
         }
         return { kind: 'picker', state: this.state }
       }
-      const approved: { type: string; value: string }[] = this.store.get('approvals') || []
+      const entries = this.store.get('approvals')
+      const approved: { type: string; value: string }[] = entries || []
+      const locations: string[] = this.store.get('locations') || []
       const allowed: string[] = [
-        ...(this.store.get('locations') || []),
+        ...locations,
         ...approved.filter((a) => a.type !== 'repo').map((a) => a.value),
       ]
       const policy = this.store.get('browseDrives')
-      const whole = policy === true
+      // Only unconfigured legacy installations can inherit a per-device setting.
+      // Never override a local block, an explicitly shared location or a workspace.
+      const inherited =
+        managedDrives &&
+        policy === undefined &&
+        Array.isArray(entries) &&
+        !locations.length &&
+        approved.every((a) => a.type === 'folder') &&
+        (!approved.length || this.store.get('managedSelections') === true)
+      const whole = policy === true || inherited
       const permissions = JSON.stringify([allowed, whole])
       if (permissions !== this.permissions || (whole && req.action === 'list' && !req.key && !req.page)) {
         this.roots = [...new Set([...allowed, ...(whole ? await drives() : [])])]
@@ -250,6 +261,7 @@ export class FolderBrowser {
       if (req.action === 'select') {
         signal.throwIfAborted()
         approve(this.store, this.home, 'folder', dir)
+        if (inherited && !approved.length) this.store.put('managedSelections', true)
         const selected = catalog(this.store, this.secret).get(req.key)
         return selected ? { kind: 'selected', source: selected.offer } : { kind: 'error', error: 'denied' }
       }
@@ -301,8 +313,8 @@ export async function serveFolders(agent: Agent, c: Connection) {
       if (!r.ok) throw Error()
       answer = undefined
       if (r.status === 204) continue
-      const { id, request } = folderJob.parse(await r.json())
-      const reply = await browser.handle(request, signal)
+      const { id, request, managedDrives } = folderJob.parse(await r.json())
+      const reply = await browser.handle(request, signal, managedDrives)
       if (!signal.aborted) answer = { id, reply }
     } catch {
       await sleep(3500)

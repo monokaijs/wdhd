@@ -29,6 +29,7 @@ import { QRCodeSVG } from 'qrcode.react'
 import { calendar, duration, total, palette, hour, day, type State } from '../../../packages/core/index'
 import type { HubData, Machine, Manual } from '../../../packages/core/hub'
 import { FolderPicker } from './folder-picker'
+import { workerPackage } from './worker-package'
 import type { FolderRequest, FolderReply } from '../../../packages/core/folders'
 import { Chart } from './charts'
 import { WorkspaceFrame, Access, Password, OverviewBanner, type Page } from './workspace'
@@ -71,9 +72,6 @@ export function RemoteDesk({ token }: { token: string }) {
   return <Desk read={() => api('display', token)} />
 }
 
-const workerPackage =
-  'https://codeload.github.com/monokaijs/wdhd/tar.gz/b5899f07102909cd209b3ddf81291cc9c37960ad'
-
 function PairCommand({ code }: { code: string }) {
   const [access, setAccess] = useState(' --browse')
   const [status, setStatus] = useState('')
@@ -108,7 +106,7 @@ function PairCommand({ code }: { code: string }) {
           ? 'The owner can browse directory names on this computer and select project folders. File contents stay local.'
           : access === ' --pick'
             ? 'A folder picker will open on this computer. You can browse inside the location you choose.'
-            : 'You can request access later from the dashboard.'}
+            : 'Drive browsing stays off until you enable it on the computer.'}
       </small>
       <code>{command}</code>
       <button
@@ -167,7 +165,7 @@ function ProjectSources({
   )
     return (
       <FolderPicker
-        key={machine.id}
+        key={machine.id + ':' + machine.version}
         machine={machine}
         request={(request) => browse(machine.id, request)}
         back={() => setBrowsing(false)}
@@ -1103,7 +1101,7 @@ export function Hub() {
                       await refresh()
                       generated(source.label)
                     }}
-                    key={target}
+                    key={target + ':' + browsingMachine.version}
                   />
                 )
               )

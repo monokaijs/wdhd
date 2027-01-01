@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   ArrowUp,
   ChevronRight,
+  Copy,
   HardDrive,
   House,
   Folder,
@@ -11,6 +12,36 @@ import {
 } from 'lucide-react'
 import type { FolderItem, FolderRequest, FolderReply } from '../../../packages/core/folders'
 import type { Machine, Offer } from '../../../packages/core/hub'
+import { workerPackage } from './worker-package'
+
+function LegacyUpdate({ machine }: { machine: Machine }) {
+  const [copied, setCopied] = useState<'copied' | 'manual'>()
+  const update = `npx --yes --node-options=--disable-warning=ExperimentalWarning ${workerPackage} update`
+  return (
+    <>
+      <small role="status">
+        {machine.name} is on worker {machine.version}. It checks for updates hourly. To update now, run the
+        copied command on that computer.
+      </small>
+      <button
+        className="primary"
+        type="button"
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(update)
+            setCopied('copied')
+          } catch {
+            setCopied('manual')
+          }
+        }}
+      >
+        <Copy />
+        {copied === 'copied' ? 'Copied' : 'Copy update command'}
+      </button>
+      {copied === 'manual' && <code style={{ userSelect: 'all', overflowWrap: 'anywhere' }}>{update}</code>}
+    </>
+  )
+}
 
 export function FolderPicker({
   machine,
@@ -154,7 +185,36 @@ export function FolderPicker({
     setReloadRoots(false)
     void load([])
   }, [reloadRoots, pending, blocked])
-  const oldWorker = loaded && !access && !current && !items.length && !pending && !error
+  // A local grant changes the root list without changing the worker version or catalog.
+  const emptyRoots = loaded && !current && !items.length
+  useEffect(() => {
+    if (!emptyRoots || blocked || !supported || waiting || pending || reloadRoots) return
+    let live = true
+    let checking = false
+    const check = async () => {
+      if (document.hidden || checking) return
+      checking = true
+      try {
+        const reply = await send({ action: 'list', page: 0 })
+        if (!live || reply.kind !== 'list') return
+        setAccess(reply.access)
+        setItems(reply.items)
+        setMore(reply.more)
+        setError('')
+      } catch {
+        // Leave the current controls in place. The next check retries a transient failure.
+      } finally {
+        checking = false
+      }
+    }
+    const interval = window.setInterval(check, 4000)
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      live = false
+      window.clearInterval(interval)
+      document.removeEventListener('visibilitychange', check)
+    }
+  }, [emptyRoots, blocked, !!supported, waiting, pending, reloadRoots, machine.id, machine.version])
   const visible = items.filter((item) => item.label.toLowerCase().includes(query.trim().toLowerCase()))
   return (
     <div className="wh-folders">
@@ -174,7 +234,7 @@ export function FolderPicker({
         <p role="status">This worker does not support folder browsing yet.</p>
       ) : (
         <>
-          {(!!current || !!items.length || !!error) && (
+          {(loaded || !!error) && (
             <div className="wh-folder-nav">
               <button
                 type="button"
@@ -277,11 +337,7 @@ export function FolderPicker({
               <FolderOpen /> {tracking ? 'Add this folder' : 'Select this folder'}
             </button>
           )}
-          {oldWorker && (
-            <small role="status">
-              No folders shared yet. This view will refresh when {machine.name} updates automatically.
-            </small>
-          )}
+          {emptyRoots && !access && !pending && !error && <LegacyUpdate machine={machine} />}
           {!current && !pending && access === 'off' && !items.length && (
             <small role="status">Drive browsing is disabled on {machine.name}.</small>
           )}

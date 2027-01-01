@@ -201,3 +201,45 @@ test('drive browsing needs one local approval and respects a local opt-out', asy
     error: 'expired',
   })
 })
+
+test('an owner-managed legacy worker opens drives directly but honors local restrictions', async (t) => {
+  const { FolderBrowser } = await import('../apps/collector/folders')
+  const db = new Storage(':memory:', randomBytes(32))
+  t.after(() => db.db.close())
+  const browser = new FolderBrowser(
+    db,
+    join(tmpdir(), 'wdhd-profile'),
+    'test',
+    async () => {
+      throw Error('unexpected picker')
+    },
+    async () => {
+      throw Error('unexpected confirmation')
+    },
+  )
+  const signal = new AbortController().signal
+  const list = async (managed = true) => {
+    const reply = await browser.handle({ action: 'list' }, signal, managed)
+    assert(reply.kind === 'list')
+    return reply
+  }
+  db.put('approvals', [])
+  assert.equal((await list(false)).items.length, 0)
+  const roots = await list()
+  assert.equal(roots.access, 'drives')
+  assert(roots.items.length >= 2)
+  assert.equal(db.get('browseDrives'), undefined)
+  assert.equal((await list(false)).items.length, 0)
+  db.put('locations', [tmpdir()])
+  assert.equal((await list()).items.length, 1)
+  db.put('locations', [])
+  db.put('approvals', [{ type: 'workspace', value: tmpdir() }])
+  assert.equal((await list()).items.length, 1)
+  db.put('approvals', [])
+  db.put('browseDrives', false)
+  assert.equal((await list()).items.length, 0)
+  assert.deepEqual(await browser.handle({ action: 'list', key: roots.items[0].key }, signal, true), {
+    kind: 'error',
+    error: 'expired',
+  })
+})

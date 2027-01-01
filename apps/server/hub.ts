@@ -67,6 +67,7 @@ export async function registerHub(
  ALTER TABLE invites ADD COLUMN IF NOT EXISTS device uuid DEFAULT gen_random_uuid();
  CREATE TABLE IF NOT EXISTS workers(id uuid primary key,token text unique,name text,projects uuid[],seen timestamptz,paused boolean default false,local boolean default false,ack boolean default false,scan integer default 0,scanned integer default 0,issue boolean default false);
  ALTER TABLE workers ADD COLUMN IF NOT EXISTS catalog jsonb NOT NULL DEFAULT '[]';
+ ALTER TABLE workers ADD COLUMN IF NOT EXISTS managed_drives boolean NOT NULL DEFAULT false;
  ALTER TABLE workers ADD COLUMN IF NOT EXISTS version text NOT NULL DEFAULT '';
  CREATE TABLE IF NOT EXISTS worker_sources(
    id uuid primary key, device uuid references workers(id) not null, source text not null,
@@ -228,7 +229,7 @@ export async function registerHub(
       pause: 'paused=true',
       resume: 'paused=false',
       rescan: 'scan=scan+1',
-      revoke: "token=null, paused=true, catalog='[]'",
+      revoke: "token=null, paused=true, managed_drives=false, catalog='[]'",
     }[action]
     const r = await sql.query('update workers set ' + change + ' where id=$1 and token is not null', [id])
     if (!r.rowCount) throw Error()

@@ -53,6 +53,7 @@ async function configure(
       console.log('Pairing with ' + server)
       c = await pair(server, code ?? (await ask('One-time pairing code: ')))
       store.put('connection', c)
+      if (background && access !== '--browse') store.put('browseDrives', false)
     }
     if (!existsSync(file)) {
       const template = c.projects.map((p) => ({
@@ -169,6 +170,7 @@ async function main() {
       'setup',
       'start',
       'install',
+      'update',
       'service',
       'run',
       'pause',
@@ -200,6 +202,21 @@ async function main() {
     writeFileSync(control, cmd)
     console.log('Local ' + cmd + ' requested.')
     return
+  }
+  if (cmd === 'update') {
+    if (
+      !existsSync(key) ||
+      !existsSync(path.join(folder, 'worker.cjs')) ||
+      !existsSync(path.join(folder, 'activity.db'))
+    )
+      throw Error('No installed worker in this profile.')
+    if (process.argv.length > 3) throw Error('Use update without arguments.')
+    const existing = new Storage(path.join(folder, 'activity.db'), readFileSync(key))
+    const connection: Connection | undefined = existing.get('connection')
+    existing.db.close()
+    if (!connection || connection.revoked) throw Error('No active pairing in this profile.')
+    console.log('Updating WDHD to ' + version + ' with your existing pairing and local settings.')
+    return install(folder)
   }
   if (!existsSync(key)) writeFileSync(key, randomBytes(32), { mode: 0o600, flag: 'wx' })
   const store = new Storage(path.join(folder, 'activity.db'), readFileSync(key))

@@ -31,7 +31,11 @@ Under **Projects → Sources**, open a folder and choose **Add this folder**. If
 
 Use **Workers → Browse folders** to navigate drives, Home and shared folders directly in the dashboard. Choose **Select this folder** to make a source available, or use **Projects → Sources** to add it to a project directly.
 
-If an older installation has no locations available, version 0.3.2 and later supports **Request drive access**. Approve once on that computer to allow the owner dashboard to browse folder names on local drives. Denying the request leaves existing permissions unchanged. A local `browse off` blocks these requests. The dashboard automatically reloads the list after a worker upgrade or approval. On headless workers, use the default installation command to grant access or limit access to one workspace with `--workspace "PATH"` in place of `--browse`.
+The default install command enables direct drive browsing. A computer installed with a specific location or workspace stays limited to that scope. A local `browse off` always takes priority. On headless workers, limit access to one workspace with `--workspace "PATH"` in place of `--browse`.
+
+Worker 0.3.3 supports an owner-managed setting for individual previously paired, unconfigured computers. The hub's `workers.managed_drives` field defaults to false. Enabling it for an authorized computer lets the paired owner view drive folder names and select project folders on that computer. It does not enable tracking by itself. The worker checks the setting on each request and continues to honor explicit local restrictions. Only pair with a hub you trust. No customer or browser request can set the flag.
+
+When the folder list is empty, the dashboard checks for new locations every four seconds while visible. Older workers check for signed updates hourly. **Copy update command** gives you the pinned worker package with the `update` action if you want to update immediately. This preserves the pairing and local settings.
 
 The private owner dashboard receives directory names for the levels you visit. It does not list files or follow symbolic links. It skips hidden, protected and common build directories. Selecting a folder saves its name in the owner catalog. The client report does not include the catalog or directory listings. Keep the computer online and unpaused. The hub relays requests in memory, so the browser and worker need to reach the same hub process.
 

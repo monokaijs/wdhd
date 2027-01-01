@@ -466,16 +466,19 @@ test(
         workspace = join(dir, 'workspace')
       const env = { ...process.env, WDHD_HOME: profile, npm_config_cache: join(dir, 'npm') }
       const local = join(process.cwd(), 'out/wdhd-worker.cjs')
+      let legacy = process.env.WDHD_TEST_LEGACY
       async function cli(action: string, ...params: string[]) {
         const [exe, ...args] =
-          process.env.WDHD_TEST_PACKAGE && action === 'install'
-            ? [
-                'npx',
-                '--yes',
-                '--node-options=--disable-warning=ExperimentalWarning',
-                process.env.WDHD_TEST_PACKAGE,
-              ]
-            : ['node', '--disable-warning=ExperimentalWarning', local]
+          legacy && action === 'install'
+            ? ['node', '--disable-warning=ExperimentalWarning', legacy]
+            : process.env.WDHD_TEST_PACKAGE && (action === 'install' || action === 'update')
+              ? [
+                  'npx',
+                  '--yes',
+                  '--node-options=--disable-warning=ExperimentalWarning',
+                  process.env.WDHD_TEST_PACKAGE,
+                ]
+              : ['node', '--disable-warning=ExperimentalWarning', local]
         const cmd = spawn(exe, [...args, action, ...params], {
           cwd: dir,
           env,
@@ -499,6 +502,23 @@ test(
         assert.match(log, /running in the background/)
         assert.deepEqual((await hub()).machines.find((m: any) => m.id === device).catalog, [])
         await send('pair', { code }, '', 401)
+        if (legacy) {
+          legacy = undefined
+          const rootRequest = { device, request: { action: 'list' } }
+          assert.equal((await send('owner/browse', rootRequest, session)).items.length, 0)
+          await send('owner/browse', { ...rootRequest, managedDrives: true }, session, 400)
+          await pool.query('update ' + schema + '.workers set managed_drives=true where id=$1', [device])
+          const updateLog = await cli('update')
+          assert.doesNotMatch(updateLog, /pairing code|workspace directory/i)
+          assert.match(updateLog, /running in the background/)
+          const upgraded = (await hub()).machines.find((m: any) => m.id === device)
+          assert.equal(upgraded.version, '0.3.3')
+          const roots = await send('owner/browse', rootRequest, session)
+          assert.equal(roots.access, 'drives')
+          assert(roots.items.length >= 2)
+          await pool.query('update ' + schema + '.workers set managed_drives=false where id=$1', [device])
+          assert.equal((await send('owner/browse', rootRequest, session)).items.length, 0)
+        }
         await cli('install', url, code, '--workspace', workspace)
         const computer = (await hub()).machines.find((m: any) => m.catalog.length === 2)
         assert.ok(computer?.seen && computer.name && computer.version)
@@ -544,23 +564,27 @@ test(
             await page.getByTitle('Sources for ' + p.name).click()
             const dialog = page.getByRole('dialog')
             await dialog.getByRole('combobox', { name: 'Computer' }).selectOption(device)
+            // Older workers can grant access locally without a version change or new heartbeat.
+            await page.route(
+              '**/v1/owner/browse',
+              (route) => route.fulfill({ json: { kind: 'list', items: [], more: false } }),
+              { times: 1 },
+            )
             await dialog.getByText('Browse folders', { exact: true }).click()
+            await dialog.getByTitle('Refresh folders').waitFor()
+            await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+            await dialog.getByRole('button', { name: 'Copy update command' }).click()
+            await dialog.getByText('Copied', { exact: true }).waitFor()
+            assert.match(
+              await page.evaluate(() => navigator.clipboard.readText()),
+              /wdhd\/tar\.gz\/[a-f0-9]{40} update$/,
+            )
             const openFolder = (name: string) =>
               dialog.locator('.wh-folder-list').getByRole('button', { name, exact: true }).click()
             await dialog.getByText('workspace', { exact: true }).waitFor()
             assert.equal(await dialog.locator('code').count(), 0)
             assert.doesNotMatch(await dialog.innerText(), /picker|command|desktop window/i)
-            await page.route('**/v1/owner/browse', async (route) => {
-              const { request } = route.request().postDataJSON()
-              if (request.action === 'request-access' || request.action === 'status')
-                return route.fulfill({ json: { kind: 'picker', state: 'waiting' } })
-              return route.continue()
-            })
-            await dialog.getByText('Request drive access', { exact: true }).click()
-            await dialog.getByText('Waiting for approval', { exact: false }).waitFor()
             await openFolder('workspace')
-            await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
-            await dialog.getByText('Waiting for approval', { exact: false }).waitFor({ state: 'hidden' })
             await dialog.locator('.wh-folder-list').getByText('Artwork').waitFor()
             if (process.env.BROWSE_SCREENSHOT)
               await dialog.screenshot({ path: process.env.BROWSE_SCREENSHOT })

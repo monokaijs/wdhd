@@ -17,7 +17,11 @@ export const folderRequest = z.discriminatedUnion('action', [
   z.object({ action: z.literal('cancel') }).strict(),
   z.object({ action: z.literal('status') }).strict(),
 ])
-export const folderJob = z.object({ id: z.string().uuid(), request: folderRequest })
+export const folderJob = z.object({
+  id: z.string().uuid(),
+  request: folderRequest,
+  managedDrives: z.literal(true).optional(),
+})
 export const pickerState = z.enum(['waiting', 'cancelled', 'ready', 'unavailable', 'denied'])
 export type PickerState = z.infer<typeof pickerState>
 export const folderReply = z.discriminatedUnion('kind', [

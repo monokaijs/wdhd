@@ -92,15 +92,13 @@ export function registerFolders(server: FastifyInstance, sql: Pool, auth: (req: 
       deliver(device)
     })
     if (!job) return res.code(204).send()
-    if (
-      !(
-        await sql.query(
-          'select 1 from workers where id=$1 and token=$2 and not paused and not local and not ack',
-          [device, auth(req)],
-        )
-      ).rowCount
+    const active = await sql.query(
+      'select managed_drives from workers where id=$1 and token=$2 and not paused and not local and not ack',
+      [device, auth(req)],
     )
-      return res.code(403).send()
+    if (!active.rowCount) return res.code(403).send()
+    // This per-device deployment setting is never taken from the browser request.
+    if (active.rows[0].managed_drives) return { ...job, managedDrives: true }
     return job
   })
 }
