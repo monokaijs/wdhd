@@ -4,10 +4,8 @@ import { format } from 'date-fns'
 import {
   Activity,
   Download,
-  Tablet,
   Monitor,
   Clock3,
-  LogOut,
   Link2,
   Plus,
   Copy,
@@ -19,24 +17,29 @@ import {
   Unplug,
   Pencil,
   Trash2,
-  LayoutDashboard,
+  ArrowUpRight,
+  FolderKanban,
+  ListFilter,
+  Timer,
+  UserRound,
   CalendarDays,
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { calendar, duration, total, palette, hour, type State } from '../../../packages/core/index'
 import type { HubData, Machine, Manual } from '../../../packages/core/hub'
-import { Bars } from './charts'
+import { Chart } from './charts'
+import { WorkspaceFrame, Access, Password, OverviewBanner, type Page } from './workspace'
 import { Desk } from './desk'
 import './hub.css'
 
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 const session = 'wdhd-session'
 const online = (m: Machine) => !m.revoked && Date.now() - m.seen < 35000
-const tabs = ['Overview', 'Workers', 'Manual work'] as const
+
 type Modal = 'project' | 'invite' | 'manual' | 'display' | 'share'
 async function api(route: string, token: string, body?: unknown) {
   const r = await fetch('/v1/' + route, {
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
     method: body ? 'POST' : 'GET',
     body: body ? JSON.stringify(body) : undefined,
     redirect: 'error',
@@ -45,10 +48,18 @@ async function api(route: string, token: string, body?: unknown) {
   if (!r.ok)
     throw Error(
       r.status === 401
-        ? 'Sign in again'
-        : r.status === 429
-          ? 'Too many requests. Try again in a minute.'
-          : 'Could not save. Check the values and try again.',
+        ? route === 'login'
+          ? 'Incorrect username or password.'
+          : route === 'auth/setup'
+            ? 'Check your private setup link or setup code.'
+            : 'Sign in again'
+        : r.status === 409 && route === 'auth/setup'
+          ? 'Account already created.'
+          : r.status === 403 && route === 'owner/account'
+            ? 'Incorrect current password.'
+            : r.status === 429
+              ? 'Too many requests. Try again in a minute.'
+              : 'Could not save. Check the values and try again.',
     )
   return r.json()
 }
@@ -61,7 +72,9 @@ export function Hub() {
   const [data, set] = useState<HubData>(),
     [error, tell] = useState(''),
     [token, auth] = useState(() => sessionStorage.getItem(session) || ''),
-    [tab, select] = useState<(typeof tabs)[number]>('Overview'),
+    [tab, select] = useState<Page>('Overview'),
+    [filter, filterBy] = useState(''),
+    [saved, notify] = useState(false),
     [modal, show] = useState<Modal>(),
     [displayNames, setDisplayNames] = useState(false),
     [edit, choose] = useState<Manual>(),
@@ -76,6 +89,10 @@ export function Hub() {
     generation.current++
     sessionStorage.removeItem(session)
     auth('')
+    select('Overview')
+    filterBy('')
+    scope('')
+    notify(false)
     set(undefined)
     show(undefined)
     generated('')
@@ -94,9 +111,22 @@ export function Hub() {
     }
   }
   useEffect(() => {
+    if (!modal) return
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        show(undefined)
+        tell('')
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [modal])
+  useEffect(() => {
     if (!token) return
     void refresh()
-    const timer = setInterval(refresh, 10000)
+    const timer = setInterval(() => {
+      if (!document.hidden) void refresh()
+    }, 10000)
     return () => clearInterval(timer)
   }, [token])
   async function download() {
@@ -142,44 +172,20 @@ export function Hub() {
       wait(false)
     }
   }
+  function startSession(value: string) {
+    sessionStorage.setItem(session, value)
+    auth(value)
+    tell('')
+  }
   if (!token)
     return (
-      <div className="center hub-login">
-        <section>
-          <div className="row">
-            <Activity size={22} />
-            WDHD
-          </div>
-          <h2>Work hub</h2>
-          <p>Sign in to manage your computers and log work.</p>
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault()
-              wait(true)
-              try {
-                const key = String(new FormData(e.currentTarget).get('key'))
-                const r = await api('login', key, {})
-                sessionStorage.setItem(session, r.token)
-                auth(r.token)
-                tell('')
-              } catch {
-                tell('Unable to sign in. Check your server owner key.')
-              } finally {
-                wait(false)
-              }
-            }}
-          >
-            <label>
-              Owner key
-              <input name="key" type="password" required autoComplete="current-password" />
-            </label>
-            <button disabled={busy} className="primary">
-              Sign in
-            </button>
-            {error && <p role="alert">{error}</p>}
-          </form>
-        </section>
-      </div>
+      <Access
+        message={error}
+        authenticate={async (setup, proof, values) => {
+          const r = await api(setup ? 'auth/setup' : 'login', setup ? proof : '', values)
+          startSession(r.token)
+        }}
+      />
     )
   if (!data) return <div className="center">{error || 'Loading workspace…'}</div>
   const { machines, manual } = data
@@ -194,300 +200,546 @@ export function Hub() {
   const latest = projects
     .flatMap((p) => p.updates.map((u) => ({ ...u, name: p.name, color: p.color })))
     .sort((a, b) => b.at - a.at)
-    .slice(0, 12)
-  const shareProject = projects.find((p) => p.id === target)
+    .filter(
+      (u) =>
+        u.at >= days[0].start &&
+        [u.title, u.name, u.text].some((v) => v.toLowerCase().includes(filter.toLowerCase())),
+    )
+  const shareProject = data.projects.find((p) => p.id === target)
   const dateInput = (t: number) => format(t, "yyyy-MM-dd'T'HH:mm")
-  const add = () => open(data.projects.length ? 'manual' : 'project')
-  return (
-    <div className="hub">
-      <header className="between">
-        <div className="row">
-          <Activity />
-          <b>Work hub</b>
-        </div>
-        <div className="row">
-          <button title="Tablet display" onClick={() => open('display')}>
-            <Tablet />
-            <span>Desk display</span>
+  const add = () => open('manual')
+
+  const go = (p: Page) => {
+    select(p)
+    scope('')
+    filterBy('')
+    notify(false)
+    tell('')
+    window.scrollTo(0, 0)
+  }
+  const today = days.at(-1)!
+  const values = days.map((d) => total(sessions, d.start, d.end))
+  // Keep both the grid and labels on whole hours, even for partial-hour sessions.
+  const peakHours = Math.max(4, Math.ceil(Math.max(...values) / hour))
+  const tickHours = Math.ceil(peakHours / 6)
+  const sum = values.reduce((a, b) => a + b, 0)
+  const byKind = (kind: string) =>
+    total(
+      sessions.filter((s) => s.kind === kind),
+      days[0].start,
+    )
+  const active = machines.filter(online)
+  const entries = manual.filter((m) => m.end > days[0].start)
+  const activeProjects = projects.filter((p) => total(p.sessions, today.start) > 0).length
+  const stats = [
+    {
+      name: 'Today',
+      icon: Clock3,
+      value: duration(values.at(-1)!),
+      detail: activeProjects + (activeProjects === 1 ? ' active project' : ' active projects'),
+      page: 'Activity',
+    },
+    {
+      name: 'Last ' + range + ' days',
+      icon: CalendarDays,
+      value: duration(sum),
+      detail: duration(sum / range) + ' daily average',
+      page: 'Activity',
+    },
+    {
+      name: 'Manual time',
+      icon: Timer,
+      value: duration(byKind('manual')),
+      detail: device
+        ? 'Computer activity only'
+        : entries.length + (entries.length === 1 ? ' entry' : ' entries'),
+      page: 'Manual work',
+    },
+    {
+      name: 'Workers online',
+      icon: Monitor,
+      value: active.length + ' / ' + machines.filter((m) => !m.revoked).length,
+      detail: active.filter((m) => m.local || m.paused || m.ack).length + ' paused',
+      page: 'Workers',
+    },
+  ] as const
+  const newProject = (
+    <button onClick={() => open('project')}>
+      <Plus />
+      New project
+    </button>
+  )
+  const log = (
+    <button onClick={add}>
+      <Clock3 />
+      Log work
+    </button>
+  )
+  const periodPicker = (
+    <select aria-label="Range" value={range} onChange={(e) => period(Number(e.target.value))}>
+      {[7, 14, 30, 90].map((n) => (
+        <option value={n} key={n}>
+          Last {n} days
+        </option>
+      ))}
+    </select>
+  )
+  const sourcePicker = (
+    <select aria-label="Source computer" value={device} onChange={(e) => scope(e.target.value)}>
+      <option value="">All computers + manual work</option>
+      {devices.map((d) => (
+        <option key={d} value={d}>
+          {machines.find((m) => m.id === d)?.name || 'Desktop ' + d.slice(0, 6)}
+        </option>
+      ))}
+    </select>
+  )
+  const projectRows = projects
+    .filter((p) => p.name.toLowerCase().includes(filter.toLowerCase()))
+    .sort((a, b) => total(b.sessions, days[0].start) - total(a.sessions, days[0].start))
+  const projectList = (
+    <section className="wh-projects">
+      <div className="between">
+        <h3>
+          <FolderKanban />
+          {tab === 'Client reports' ? 'Report access' : 'Projects'}
+        </h3>
+        {tab === 'Overview' ? (
+          <button className="plain" onClick={() => go('Projects')}>
+            View all <ArrowUpRight />
           </button>
-          <button
-            title="Sign out"
-            className="icon"
-            onClick={() => {
-              void api('owner/logout', token, {}).catch(() => {})
-              forget()
-            }}
-          >
-            <LogOut />
-          </button>
-        </div>
-      </header>
-      <div className="content">
-        <div className="between wrap">
-          <h1>{tab}</h1>
-          <div className="row wrap">
-            <button onClick={() => open('project')}>
-              <Plus />
-              New project
-            </button>
-            <button className="primary" onClick={add}>
-              <Clock3 />
-              Log work
-            </button>
-          </div>
-        </div>
-        <nav className="row">
-          {tabs.map((s, i) => {
-            const Icon = [LayoutDashboard, Monitor, CalendarDays][i]
-            return (
-              <button
-                key={s}
-                aria-pressed={tab === s}
-                onClick={() => {
-                  scope('')
-                  select(s)
-                }}
-              >
-                <Icon />
-                {s}
-              </button>
-            )
-          })}
-        </nav>
-        {error && !modal && (
-          <div className="banner" role="alert">
-            {error}
-          </div>
-        )}
-        {tab === 'Overview' && (
-          <>
-            {devices.length > 0 && (
-              <div className="between wrap">
-                <label className="hub-scope">
-                  <Monitor size={17} />{' '}
-                  <select
-                    aria-label="Source computer"
-                    value={device}
-                    onChange={(e) => scope(e.target.value)}
-                  >
-                    <option value="">All computers + manual work</option>
-                    {devices.map((d) => (
-                      <option key={d} value={d}>
-                        {machines.find((m) => m.id === d)?.name || 'Desktop ' + d.slice(0, 6)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <small>{device ? 'Time from this worker' : 'Overlapping time counted once'}</small>
-              </div>
-            )}
-            <div className="metrics">
-              {[
-                ['Today', duration(total(sessions, days.at(-1)!.start))],
-                ['Last ' + range + ' days', duration(total(sessions, days[0].start))],
-                [
-                  'Workers online',
-                  machines.filter(online).length + ' / ' + machines.filter((m) => !m.revoked).length,
-                ],
-              ].map(([label, value]) => (
-                <section key={label}>
-                  <div>
-                    <small>{label}</small>
-                    <h2>{value}</h2>
-                  </div>
-                </section>
-              ))}
-            </div>
-            {!projects.length && (
-              <section>
-                <h3>Start with a project</h3>
-                <p>
-                  Create a shared project for your computers or for time away from the keyboard. You can
-                  pair a worker from the Workers tab.
-                </p>
-                <button onClick={() => open('project')}>Create project</button>
-              </section>
-            )}
-            {projects.length > 0 && (
-              <div className="split">
-                <section>
-                  <div className="between">
-                    <h3>Combined activity</h3>
-                    <select aria-label="Range" value={range} onChange={(e) => period(+e.target.value)}>
-                      {[7, 14, 30, 90].map((n) => (
-                        <option value={n} key={n}>
-                          {n} days
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <Bars projects={projects} days={days} />
-                  <small>Includes measured time, manual entries and estimates where available.</small>
-                </section>
-                <section>
-                  <h3>Projects</h3>
-                  {projects.map((p) => (
-                    <div className="hub-line" key={p.id}>
-                      <div className="row grow">
-                        <i className="dot" style={{ background: p.color }} />
-                        <div>
-                          <b>{p.name}</b>
-                          <small>{p.sharing === 'off' ? 'Private' : p.sharing + ' report'}</small>
-                        </div>
-                      </div>
-                      <span>{duration(total(p.sessions, days[0].start))}</span>
-                      <button
-                        className="icon"
-                        title={'Share ' + p.name}
-                        onClick={() => open('share', undefined, p.id)}
-                      >
-                        <Link2 />
-                      </button>
-                    </div>
-                  ))}
-                </section>
-              </div>
-            )}
-            {latest.length > 0 && (
-              <section>
-                <h3>Recent work</h3>
-                {latest.map((u, i) => (
-                  <div className="hub-line" key={i}>
-                    <i className="dot" style={{ background: u.color }} />
-                    <div className="grow">
-                      <b>
-                        {u.title} · {u.name}
-                      </b>
-                      <p>{u.text}</p>
-                    </div>
-                    <small>{format(u.at, 'MMM d, HH:mm')}</small>
-                  </div>
-                ))}
-              </section>
-            )}
-          </>
-        )}
-        {tab === 'Workers' && (
-          <section>
-            <div className="between wrap">
-              <h3>Computers</h3>
-              <div className="row wrap">
-                <button onClick={download}>
-                  <Download />
-                  Download worker
-                </button>
-                <button onClick={() => open(projects.length ? 'invite' : 'project')}>
-                  <Plus />
-                  Pair computer
-                </button>
-              </div>
-            </div>
-            <p>
-              Workers check in every 10 seconds. A local privacy pause can only be cleared on the computer.
-            </p>
-            <details>
-              <summary>How to connect a computer</summary>
-              <p>
-                Pair the desktop app from Worker, or download the standalone worker and install Node 22.16
-                or later. Choose Pair computer and select its projects.
-              </p>
-              <code>node wdhd-worker.cjs pair {location.origin}</code>
-              <p>
-                Paste the code at the prompt. Set the local folders and start dates in the generated
-                projects.json, then run the worker.
-              </p>
-              <code>node wdhd-worker.cjs start</code>
-            </details>
-            {machines.map((m) => {
-              const cmd = (action: string) => submit('control', { id: m.id, action })
-              return (
-                <div className="hub-line wrap" key={m.id}>
-                  <Monitor size={20} />
-                  <div className="grow">
-                    <b>{m.name}</b>
-                    <small>{m.projects.map(projectName).join(' · ')}</small>
-                    <small>
-                      {m.revoked
-                        ? 'Access revoked'
-                        : (online(m)
-                            ? 'Online'
-                            : m.seen
-                              ? 'Last seen ' + format(m.seen, 'MMM d, HH:mm')
-                              : 'Waiting for worker') +
-                          (m.local ? ' · locally paused' : '') +
-                          (m.ack !== m.paused ? ' · change pending' : m.ack ? ' · paused' : '') +
-                          (m.scanPending ? ' · rescan queued' : '') +
-                          (m.issue ? ' · check local sources' : '')}
-                    </small>
-                  </div>
-                  {!m.revoked && (
-                    <div className="row wrap">
-                      <button
-                        title="View activity"
-                        disabled={!devices.includes(m.id)}
-                        onClick={() => {
-                          scope(m.id)
-                          select('Overview')
-                        }}
-                      >
-                        <Activity />
-                      </button>
-                      <button disabled={busy} onClick={() => cmd(m.paused ? 'resume' : 'pause')}>
-                        {m.paused ? <Play /> : <Pause />}
-                        {m.paused ? 'Resume' : 'Pause'}
-                      </button>
-                      <button disabled={busy || m.scanPending} onClick={() => cmd('rescan')}>
-                        <RefreshCw />
-                        Rescan
-                      </button>
-                      <button
-                        title="Revoke worker"
-                        disabled={busy}
-                        onClick={() =>
-                          confirm('Disconnect this computer permanently? Its recorded work will remain.') &&
-                          cmd('revoke')
-                        }
-                      >
-                        <Unplug />
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )
-            })}
-          </section>
-        )}
-        {tab === 'Manual work' && (
-          <section>
-            <h3>Work away from the computer</h3>
-            <p>
-              Log meetings, planning, site visits and other work. Entries stay private unless you share
-              them.
-            </p>
-            {manual.map((m) => (
-              <div className="hub-line" key={m.id}>
-                <div className="grow">
-                  <b>{m.description}</b>
-                  <small>
-                    {projectName(m.project)} · {format(m.start, 'MMM d, yyyy HH:mm')} –{' '}
-                    {format(m.end, 'HH:mm')} · {m.shared ? 'Included in report' : 'Private'}
-                  </small>
-                </div>
-                <span>{duration(m.end - m.start)}</span>
-                <button title="Edit entry" onClick={() => open('manual', m)}>
-                  <Pencil />
-                </button>
-                <button
-                  title="Delete entry"
-                  onClick={() => confirm('Delete this work entry?') && submit('remove-entry', { id: m.id })}
-                >
-                  <Trash2 />
-                </button>
-              </div>
-            ))}
-          </section>
+        ) : (
+          <small>
+            {projectRows.length} {projectRows.length === 1 ? 'project' : 'projects'}
+          </small>
         )}
       </div>
+      {projectRows.slice(0, tab === 'Overview' ? 5 : undefined).map((p) => (
+        <div className="hub-line" key={p.id}>
+          <i className="dot" style={{ background: p.color }} />
+          <div className="grow">
+            <b>{p.name}</b>
+            <small>
+              {p.sharing === 'off'
+                ? 'Private'
+                : p.sharing === 'guarded'
+                  ? 'Passcode protected'
+                  : 'Anyone with the link'}
+            </small>
+          </div>
+          <span>{duration(total(p.sessions, days[0].start))}</span>
+          <button
+            className={tab === 'Overview' ? 'icon' : ''}
+            title={'Share ' + p.name}
+            onClick={() => open('share', undefined, p.id)}
+          >
+            <Link2 />
+            {tab !== 'Overview' && (p.sharing === 'off' ? 'Share' : 'Manage')}
+          </button>
+        </div>
+      ))}
+      {!projectRows.length && (
+        <div className="wh-empty">
+          <FolderKanban />
+          {filter ? 'No matching projects' : device ? 'No projects on this computer' : 'No projects yet'}
+        </div>
+      )}
+    </section>
+  )
+  const activity = (
+    <section className="wh-feed">
+      <div className="between">
+        <h3>
+          <Activity />
+          Recent work
+        </h3>
+        {tab === 'Overview' ? (
+          <button className="plain" onClick={() => go('Activity')}>
+            View activity <ArrowUpRight />
+          </button>
+        ) : (
+          <small>{latest.length} updates</small>
+        )}
+      </div>
+      {latest.length ? (
+        <div className="wh-table">
+          <table>
+            <thead>
+              <tr>
+                <th>Work</th>
+                <th>Project</th>
+                <th>Type</th>
+                <th>Recorded</th>
+              </tr>
+            </thead>
+            <tbody>
+              {latest.slice(0, tab === 'Overview' ? 6 : undefined).map((u, i) => (
+                <tr key={i}>
+                  <td>
+                    <b>{u.title}</b>
+                    <p>{u.text}</p>
+                  </td>
+                  <td>
+                    <span className="row">
+                      <i className="dot" style={{ background: u.color }} />
+                      {u.name}
+                    </span>
+                  </td>
+                  <td>
+                    <span className="wh-tag">{manual.some((m) => m.id === u.id) ? 'Manual' : u.type}</span>
+                  </td>
+                  <td>{format(u.at, 'MMM d, HH:mm')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="wh-note">No updates for this period.</p>
+      )}
+    </section>
+  )
+  const searchBox = (
+    <label className="wh-filter">
+      <ListFilter />
+      <input
+        type="search"
+        aria-label={'Filter ' + tab}
+        placeholder={'Filter ' + tab.toLowerCase()}
+        value={filter}
+        onChange={(e) => filterBy(e.target.value)}
+      />
+    </label>
+  )
+  return (
+    <WorkspaceFrame
+      username={data.username}
+      page={tab}
+      change={go}
+      desk={() => open('display')}
+      logout={() => {
+        void api('owner/logout', token, {}).catch(() => {})
+        forget()
+      }}
+    >
+      <OverviewBanner title={tab} description={format(new Date(), 'EEEE, MMMM d, yyyy')}>
+        <div className="row wrap">
+          {tab === 'Overview' && data.projects.length > 0 && newProject}
+          {(tab === 'Overview' || tab === 'Manual work') && data.projects.length > 0 && log}
+          {tab === 'Manual work' && !data.projects.length && newProject}
+          {(tab === 'Projects' || tab === 'Client reports') && newProject}
+        </div>
+      </OverviewBanner>
+      {error && !modal && <div role="alert">{error}</div>}
+      {(tab === 'Overview' || tab === 'Activity') && (
+        <div className="between wrap wh-controls">
+          <div className="row wrap">
+            <b>
+              {format(days[0].start, 'MMM d, yyyy')} – {format(today.start, 'MMM d, yyyy')}
+            </b>
+            {periodPicker}
+          </div>
+          <div className="row wrap">
+            {tab === 'Activity' && searchBox}
+            {sourcePicker}
+          </div>
+        </div>
+      )}
+      {tab === 'Overview' && (
+        <>
+          <div className="wh-stats">
+            {stats.map(({ name, icon: Icon, value, detail, page }) => (
+              <button key={name} className="mission-metric" onClick={() => go(page)}>
+                <span className="row">
+                  <i className="metric-icon">
+                    <Icon />
+                  </i>
+                  {name}
+                  <ArrowUpRight />
+                </span>
+                <strong>{value}</strong>
+                <small>{detail}</small>
+              </button>
+            ))}
+          </div>
+          {!data.projects.length && (
+            <section className="wh-intro">
+              <div>
+                <h3>Set up your workspace</h3>
+                <p>Add a project, then pair a computer or log work away from the screen.</p>
+              </div>
+              <button className="primary" onClick={() => open('project')}>
+                Create project <ArrowUpRight />
+              </button>
+            </section>
+          )}
+          <div className="wh-panels">
+            <section>
+              <div className="between">
+                <h3>
+                  <Activity />
+                  Combined activity
+                </h3>
+                <small>{duration(sum)} total</small>
+              </div>
+              <Chart
+                height={215}
+                option={{
+                  animation: false,
+                  grid: { top: 18, left: 14, right: 14, bottom: 12, containLabel: true },
+                  tooltip: {
+                    trigger: 'axis',
+                    renderMode: 'richText',
+                    confine: true,
+                    valueFormatter: duration,
+                  },
+                  xAxis: {
+                    type: 'category',
+                    axisTick: { show: false },
+                    axisLine: { show: false },
+                    axisLabel: { color: '#838b8b', fontSize: 11 },
+                    data: days.map((d) => (range === 7 ? format(d.start, 'EEE') : d.label)),
+                  },
+                  yAxis: {
+                    type: 'value',
+                    min: 0,
+                    interval: tickHours * hour,
+                    max: Math.ceil(peakHours / tickHours) * tickHours * hour,
+                    axisLabel: {
+                      formatter: (n: number) => Math.round(n / hour) + 'h',
+                      color: '#838b8b',
+                      fontSize: 11,
+                    },
+                    splitLine: { lineStyle: { color: '#838b8b36', type: 'dashed' } },
+                  },
+                  series: [
+                    {
+                      type: 'bar',
+                      name: 'Work',
+                      barMaxWidth: 38,
+                      itemStyle: { borderRadius: [5, 5, 0, 0], color: '#318769' },
+                      data: values,
+                    },
+                  ],
+                }}
+              />
+              <div className="wh-breakdown">
+                {['measured', 'manual', 'estimated'].map((k) => (
+                  <div key={k}>
+                    <small>{k}</small>
+                    <b>{duration(byKind(k))}</b>
+                  </div>
+                ))}
+              </div>
+            </section>
+            {projectList}
+          </div>
+          {activity}
+        </>
+      )}
+      {tab === 'Activity' && activity}
+      {(tab === 'Projects' || tab === 'Client reports') && (
+        <>
+          <div className="between wrap wh-controls">
+            {searchBox}
+            {periodPicker}
+          </div>
+          {tab === 'Client reports' && (
+            <p>
+              Each link opens a single project’s timechart and chat. You can replace or revoke it at any
+              time.
+            </p>
+          )}
+          {projectList}
+        </>
+      )}
+      {tab === 'Account' && (
+        <section className="wh-settings">
+          <h3>
+            <UserRound />
+            Account settings
+          </h3>
+          <form
+            key={data.username}
+            onSubmit={async (e) => {
+              e.preventDefault()
+              const form = e.currentTarget
+              const fields = Object.fromEntries(new FormData(form)) as Record<string, string>
+              if (fields.password !== fields.confirm) return tell('Passwords do not match.')
+              wait(true)
+              notify(false)
+              tell('')
+              try {
+                const r = await api('owner/account', token, {
+                  username: fields.username,
+                  password: fields.password,
+                  currentPassword: fields.currentPassword,
+                })
+                startSession(r.token)
+                set({ ...data, username: r.username })
+                form.reset()
+                notify(true)
+              } catch (e: any) {
+                tell(e.message)
+              } finally {
+                wait(false)
+              }
+            }}
+          >
+            <label>
+              Username
+              <input
+                name="username"
+                autoComplete="username"
+                defaultValue={data.username}
+                required
+                maxLength={128}
+              />
+            </label>
+            <Password name="currentPassword" label="Current password" />
+            <Password name="password" label="New password" fresh />
+            <Password name="confirm" label="Confirm new password" fresh />
+            <small>Saving changes signs out all other sessions.</small>
+            <button className="primary" disabled={busy}>
+              Save changes
+            </button>
+            {saved && <p role="status">Account updated.</p>}
+          </form>
+        </section>
+      )}
+      {tab === 'Workers' && (
+        <section>
+          <div className="between wrap">
+            <h3>Computers</h3>
+            <div className="row wrap">
+              <button onClick={download}>
+                <Download />
+                Download worker
+              </button>
+              <button onClick={() => open(projects.length ? 'invite' : 'project')}>
+                <Plus />
+                {projects.length ? 'Pair computer' : 'New project'}
+              </button>
+            </div>
+          </div>
+          <p>
+            Workers check in every 10 seconds. A local privacy pause can only be cleared on the computer.
+          </p>
+          <details>
+            <summary>How to connect a computer</summary>
+            <p>
+              Pair the desktop app from Worker, or download the standalone worker and install Node 22.16 or
+              later. Choose Pair computer and select its projects.
+            </p>
+            <code>node wdhd-worker.cjs pair {location.origin}</code>
+            <p>
+              Paste the code at the prompt. Set the local folders and start dates in the generated
+              projects.json, then run the worker.
+            </p>
+            <code>node wdhd-worker.cjs start</code>
+          </details>
+          {!machines.length && (
+            <div className="wh-empty">
+              <Monitor />
+              {data.projects.length
+                ? 'No computers paired yet'
+                : 'Add a project before pairing a computer.'}
+            </div>
+          )}
+          {machines.map((m) => {
+            const cmd = (action: string) => submit('control', { id: m.id, action })
+            return (
+              <div className="hub-line wrap" key={m.id}>
+                <Monitor size={20} />
+                <div className="grow">
+                  <b>{m.name}</b>
+                  <small>{m.projects.map(projectName).join(' · ')}</small>
+                  <small>
+                    {m.revoked
+                      ? 'Access revoked'
+                      : (online(m)
+                          ? 'Online'
+                          : m.seen
+                            ? 'Last seen ' + format(m.seen, 'MMM d, HH:mm')
+                            : 'Waiting for worker') +
+                        (m.local ? ' · locally paused' : '') +
+                        (m.ack !== m.paused ? ' · change pending' : m.ack ? ' · paused' : '') +
+                        (m.scanPending ? ' · rescan queued' : '') +
+                        (m.issue ? ' · check local sources' : '')}
+                  </small>
+                </div>
+                {!m.revoked && (
+                  <div className="row wrap">
+                    <button
+                      title="View activity"
+                      disabled={!devices.includes(m.id)}
+                      onClick={() => {
+                        scope(m.id)
+                        select('Overview')
+                      }}
+                    >
+                      <Activity />
+                    </button>
+                    <button disabled={busy} onClick={() => cmd(m.paused ? 'resume' : 'pause')}>
+                      {m.paused ? <Play /> : <Pause />}
+                      {m.paused ? 'Resume' : 'Pause'}
+                    </button>
+                    <button disabled={busy || m.scanPending} onClick={() => cmd('rescan')}>
+                      <RefreshCw />
+                      Rescan
+                    </button>
+                    <button
+                      title="Revoke worker"
+                      disabled={busy}
+                      onClick={() =>
+                        confirm('Disconnect this computer permanently? Its recorded work will remain.') &&
+                        cmd('revoke')
+                      }
+                    >
+                      <Unplug />
+                    </button>
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </section>
+      )}
+      {tab === 'Manual work' && (
+        <section>
+          <h3>Work away from the computer</h3>
+          <p>
+            Log meetings, planning, site visits and other work. Entries stay private unless you share them.
+          </p>
+          {!manual.length && (
+            <div className="wh-empty">
+              <Clock3 />
+              {data.projects.length ? 'No manual entries yet' : 'Create a project to log your first entry.'}
+            </div>
+          )}
+          {manual.map((m) => (
+            <div className="hub-line" key={m.id}>
+              <div className="grow">
+                <b>{m.description}</b>
+                <small>
+                  {projectName(m.project)} · {format(m.start, 'MMM d, yyyy HH:mm')} –{' '}
+                  {format(m.end, 'HH:mm')} · {m.shared ? 'Included in report' : 'Private'}
+                </small>
+              </div>
+              <span>{duration(m.end - m.start)}</span>
+              <button title="Edit entry" onClick={() => open('manual', m)}>
+                <Pencil />
+              </button>
+              <button
+                title="Delete entry"
+                onClick={() => confirm('Delete this work entry?') && submit('remove-entry', { id: m.id })}
+              >
+                <Trash2 />
+              </button>
+            </div>
+          ))}
+        </section>
+      )}
       {modal && (
         <div className="overlay">
           <section role="dialog">
@@ -745,7 +997,7 @@ export function Hub() {
           </section>
         </div>
       )}
-    </div>
+    </WorkspaceFrame>
   )
 }
 export function WorkerSettings({ state, act }: { state: State; act: (body: any) => Promise<boolean> }) {

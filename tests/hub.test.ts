@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { randomUUID, randomBytes } from 'node:crypto'
+import { Pool } from 'pg'
+import { randomUUID, randomBytes, createHmac } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import {
@@ -29,6 +30,13 @@ test(
   async (t) => {
     const key = randomBytes(32).toString('hex'),
       url = 'http://127.0.0.1:18791'
+    const pool = new Pool({ connectionString: database })
+    const schema = 'test_' + randomBytes(8).toString('hex')
+    await pool.query('create schema ' + schema)
+    t.after(async () => {
+      await pool.query('drop schema ' + schema + ' cascade')
+      await pool.end()
+    })
     const server = spawn(process.execPath, ['--import', 'tsx', 'apps/server/main.ts'], {
       env: {
         ...process.env,
@@ -36,6 +44,7 @@ test(
         HOST: '127.0.0.1',
         OWNER_KEY: key,
         DATABASE_URL: database,
+        PGOPTIONS: '-c search_path=' + schema,
         SLACK_BOT_TOKEN: '',
         SLACK_APP_TOKEN: '',
       },
@@ -57,7 +66,25 @@ test(
       assert.equal(r.status, status, route + ' failed (' + r.status + ')')
       return r.status === 200 ? ((await r.json()) as any) : null
     }
-    const session = (await send('login', {})).token
+    const username = 'Admin'
+    const single = { username, password: 'x' }
+    const credentials = { username, password: '  ' + '🚀'.repeat(4096) + 'z ' }
+    const proof = createHmac('sha256', key).update('wdhd/first-admin').digest('base64url')
+    assert.equal((await send('auth/status')).setup, true)
+    await send('auth/setup', single, 'unauthorized', 401)
+    await send('owner/hub', undefined, key, 401)
+    await send('login', {}, key, 401)
+    const firstLogin = await send('auth/setup', single, proof)
+    assert.equal((await send('auth/status')).setup, false)
+    await send('auth/setup', credentials, proof, 409)
+    await send('auth/setup', credentials, key, 409)
+    await send('owner/account', { ...credentials, currentPassword: 'no' }, firstLogin.token, 403)
+    const secondLogin = await send('login', single, '')
+    await send('owner/account', { ...credentials, currentPassword: 'x' }, secondLogin.token)
+    await send('owner/hub', undefined, firstLogin.token, 401)
+    await send('owner/hub', undefined, secondLogin.token, 401)
+    await send('login', { username, password: credentials.password.trimEnd() }, '', 401)
+    const session = (await send('login', credentials, '')).token
     const p = {
       id: randomUUID(),
       name: 'Aurora ' + randomUUID().slice(0, 5),
@@ -198,7 +225,7 @@ test(
           sessions: [
             {
               id: randomUUID(),
-              start: liveAt - 10 * minute,
+              start: liveAt - 345 * minute,
               end: liveAt,
               source: 'Files',
               confidence: 'high',
@@ -227,20 +254,37 @@ test(
       page.setDefaultTimeout(6000)
       page.on('pageerror', (e) => console.log(e.message))
       await page.goto(url)
-      await page.getByLabel('Owner key').fill(key)
-      await page.getByText('Sign in', { exact: true }).click()
+      await page.getByLabel('Username').fill(username)
+      await page.getByLabel('Password', { exact: true }).fill(credentials.password)
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click()
       await page.getByText('Combined activity').waitFor()
       await page.getByLabel('Source computer').selectOption(first.device)
       await page.getByLabel('Source computer').selectOption('')
       await wait(600)
+      const axisLabels = page.locator('.wh-panels svg text').filter({ hasText: /h$/ })
+      await axisLabels.first().waitFor()
+      const labels = await axisLabels.allTextContents()
+      assert.ok(labels.length >= 5 && labels.length <= 7)
+      for (const label of labels) assert.match(label, /^\d{1,2}h$/)
       if (process.env.HUB_SCREENSHOT) await page.screenshot({ path: process.env.HUB_SCREENSHOT })
+      await page.getByTitle('Toggle sidebar').click()
+      await page.getByTitle('Toggle sidebar').click()
+      await page.keyboard.press('Control+k')
+      await page.getByPlaceholder('Find page…').fill('workers')
+      await page.keyboard.press('Enter')
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.getByTitle('Toggle sidebar').click()
+      await page.getByRole('navigation').getByText('Projects').click()
+      await page.getByLabel('Filter Projects').fill(p.name)
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+      await page.setViewportSize({ width: 1180, height: 820 })
       await page.getByRole('button', { name: 'Workers', exact: true }).click()
       await page.getByRole('button', { name: 'Pair computer', exact: true }).click()
       await page.getByLabel('Computer name').fill('New browser worker')
       await page.getByLabel(p.name).check()
       await page.getByText('Generate code').click()
       await page.getByText('Copy', { exact: true }).waitFor()
-      await page.getByTitle('Close').click()
+      await page.getByTitle('Close', { exact: true }).click()
       await page.setViewportSize({ width: 820, height: 1180 })
       await page.getByText('Manual work', { exact: true }).first().click()
       await page.getByText('Log work').click()

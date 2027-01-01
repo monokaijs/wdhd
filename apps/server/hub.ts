@@ -9,12 +9,7 @@ import { identity, manualSchema, Manual } from '../../packages/core/hub'
 
 const hash = (s: string) => createHash('sha256').update(s).digest('hex')
 const secret = () => randomBytes(32).toString('base64url')
-const sessions = new Map<string, number>()
 const bearer = (req: FastifyRequest) => req.headers.authorization?.match(/^Bearer (.+)$/)?.[1] || ''
-export function signedIn(req: FastifyRequest) {
-  return (sessions.get(hash(bearer(req))) || 0) > Date.now()
-}
-
 export async function reports(sql: Pool, id?: string, personal = false) {
   const [sources, meta, entries] = await Promise.all([
     sql.query('select body from reports where $1::uuid is null or id=$1 order by updated', [id ?? null]),
@@ -50,7 +45,7 @@ export async function reports(sql: Pool, id?: string, personal = false) {
 export async function registerHub(
   server: FastifyInstance,
   sql: Pool,
-  owner: (req: FastifyRequest) => boolean,
+  session: (req: FastifyRequest) => { username: string } | undefined,
 ) {
   await sql.query(`
  ALTER TABLE projects ADD COLUMN IF NOT EXISTS profile jsonb;
@@ -60,13 +55,6 @@ export async function registerHub(
  CREATE TABLE IF NOT EXISTS displays(slot int primary key,token text unique,names boolean,zone text);
  ALTER TABLE displays ADD COLUMN IF NOT EXISTS titles boolean NOT NULL DEFAULT false;
  `)
-  server.post('/v1/login', { config: { rateLimit: { max: 8, timeWindow: 60000 } } }, async (req, res) => {
-    if (!owner(req)) return res.code(401).send()
-    for (const [id, end] of sessions) if (end < Date.now()) sessions.delete(id)
-    const token = secret()
-    sessions.set(hash(token), Date.now() + 12 * hour)
-    return { token }
-  })
   server.get('/v1/owner/download', async (_, res) => {
     const file = await readFile('out/wdhd-worker.cjs')
     return res
@@ -74,11 +62,7 @@ export async function registerHub(
       .type('application/octet-stream')
       .send(file)
   })
-  server.post('/v1/owner/logout', async (req) => {
-    sessions.delete(hash(bearer(req)))
-    return { ok: true }
-  })
-  server.get('/v1/owner/hub', async () => {
+  server.get('/v1/owner/hub', async (req) => {
     const projects = await reports(sql, undefined, true)
     const sources = (await sql.query('select device,body from reports order by updated desc')).rows.map(
       (row) => ({ device: row.device, report: row.body }),
@@ -92,7 +76,7 @@ export async function registerHub(
       await sql.query("select body from manual_work order by (body->>'start')::bigint desc")
     ).rows.map((r) => r.body)
     const display = (await sql.query('select 1 from displays')).rowCount === 1
-    return { projects, machines, manual, display, sources }
+    return { username: session(req)?.username, projects, machines, manual, display, sources }
   })
   server.post('/v1/owner/project', async (req) => {
     const v = identity.parse(req.body)

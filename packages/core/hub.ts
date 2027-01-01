@@ -34,6 +34,7 @@ export type Machine = {
   issue: boolean
 }
 export type HubData = {
+  username: string
   sources: { device: string; report: Report }[]
   projects: (Report & { sharing: string })[]
   machines: Machine[]

@@ -1,4 +1,5 @@
-import { registerHub, reports, signedIn } from './hub'
+import { registerAdmin } from './admin'
+import { registerHub, reports } from './hub'
 import { WebSocketServer, WebSocket } from 'ws'
 import { remember, reply } from './conversations'
 import Fastify from 'fastify'
@@ -42,11 +43,14 @@ server.addHook('onSend', async (req, res, payload) => {
 const digest = (s: string) => createHash('sha256').update(s).digest()
 const owner = (req: any) =>
   timingSafeEqual(digest(req.headers.authorization || ''), digest('Bearer ' + key))
+const legacyRoutes = new Set(['sync', 'claim', 'answer', 'share'].map((op) => '/v1/owner/' + op))
 server.addHook('onRequest', async (req, res) => {
-  if (req.routeOptions.url?.startsWith('/v1/owner/') && !owner(req) && !signedIn(req))
+  const route = req.routeOptions.url
+  if (route?.startsWith('/v1/owner/') && !session(req) && !(legacyRoutes.has(route) && owner(req)))
     return res.code(401).send({ error: 'Unauthorized' })
 })
-await registerHub(server, sql, owner)
+const session = await registerAdmin(server, sql, key)
+await registerHub(server, sql, session)
 const wake = new WebSocketServer({ noServer: true, maxPayload: 128 })
 server.server.on('upgrade', (req, socket, head) => {
   if (req.url !== '/v1/wake' || !owner(req)) {
