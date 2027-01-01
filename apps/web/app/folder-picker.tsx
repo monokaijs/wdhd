@@ -79,7 +79,7 @@ export function FolderPicker({
   const blocked =
     machine.revoked || machine.local || machine.paused || machine.ack || Date.now() - machine.seen > 35000
   const supported = machine.version && machine.version !== 'desktop' && !/^0\.[012]\./.test(machine.version)
-  const canPick = supported && machine.version !== '0.3.0'
+  const legacyPicker = machine.version === '0.3.0'
   const dialogActive = useRef(false)
   const [waiting, setWaiting] = useState(false)
   const [refreshAfterPick, setRefreshAfterPick] = useState(false)
@@ -96,13 +96,17 @@ export function FolderPicker({
       action === 'select'
         ? 'Selecting folder…'
         : action === 'pick'
-          ? 'Opening picker…'
+          ? legacyPicker
+            ? 'Choose a folder in the desktop window on ' +
+              machine.name +
+              ' within 50 seconds. If it is behind another window, use the app switcher.'
+            : 'Opening picker…'
           : action === 'cancel'
             ? 'Cancelling…'
             : 'Loading folders…',
     )
     try {
-      if (action === 'pick') dialogActive.current = true
+      if (action === 'pick') dialogActive.current = !legacyPicker
       const key = path.at(-1)?.key
       const r = await send(
         action === 'list'
@@ -157,7 +161,7 @@ export function FolderPicker({
     }
   }, [machine.id, blocked, !!supported])
   useEffect(() => {
-    if (!waiting || blocked || pending || !canPick) return
+    if (!waiting || blocked || pending || legacyPicker) return
     let live = true
     let timer: number
     async function check() {
@@ -185,7 +189,7 @@ export function FolderPicker({
       live = false
       window.clearTimeout(timer)
     }
-  }, [waiting, blocked, pending, canPick])
+  }, [waiting, blocked, pending, legacyPicker])
   useEffect(() => {
     if (!refreshAfterPick || pending || blocked) return
     setRefreshAfterPick(false)
@@ -316,22 +320,17 @@ export function FolderPicker({
               </button>
             </div>
           ) : (
-            !current &&
-            canPick && (
+            !current && (
               <button type="button" disabled={!!pending} onClick={() => void load([], 'pick')}>
                 <FolderOpen /> Open folder picker on {machine.name}
               </button>
             )
           )}
-          {!current && !canPick && !items.length && !pending ? (
-            <DriveAccess name={machine.name} refresh={() => void load([])} />
-          ) : (
-            !current && (
-              <details>
-                <summary>Enable drive browsing</summary>
-                <DriveAccess name={machine.name} refresh={() => void load([])} />
-              </details>
-            )
+          {!current && (
+            <details>
+              <summary>Enable drive browsing</summary>
+              <DriveAccess name={machine.name} refresh={() => void load([])} />
+            </details>
           )}
           {current && !tracking && (
             <small>

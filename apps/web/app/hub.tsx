@@ -40,14 +40,14 @@ const session = 'wdhd-session'
 const online = (m: Machine) => !m.revoked && Date.now() - m.seen < 35000
 
 type Modal = 'browse' | 'sources' | 'rename' | 'project' | 'invite' | 'manual' | 'display' | 'share'
-async function api(route: string, token: string, body?: unknown) {
+async function api(route: string, token: string, body?: unknown, timeout?: number) {
   const r = await fetch('/v1/' + route, {
     headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
     method: body ? 'POST' : 'GET',
     body: body ? JSON.stringify(body) : undefined,
     redirect: 'error',
     cache: 'no-store',
-    signal: route === 'owner/browse' ? AbortSignal.timeout(12500) : undefined,
+    signal: timeout ? AbortSignal.timeout(timeout) : undefined,
   })
   if (!r.ok)
     throw Error(
@@ -493,7 +493,8 @@ export function Hub() {
         u.at >= days[0].start &&
         [u.title, u.name, u.text].some((v) => v.toLowerCase().includes(filter.toLowerCase())),
     )
-  const browse = (device: string, request: FolderRequest) => api('owner/browse', token, { device, request })
+  const browse = (device: string, request: FolderRequest) =>
+    api('owner/browse', token, { device, request }, request.action === 'pick' ? 62000 : 12500)
   const browsingMachine = machines.find((m) => m.id === target)
   const paired = modal === 'invite' && machines.find((m) => m.id === target)
   const shareProject = data.projects.find((p) => p.id === target)

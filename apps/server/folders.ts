@@ -28,7 +28,7 @@ export function registerFolders(server: FastifyInstance, sql: Pool, auth: (req: 
       .strict()
       .parse(req.body)
     const active = await sql.query(
-      "select 1 from workers where id=$1 and token is not null and not paused and not local and not ack and seen>now()-interval '35 seconds'",
+      "select version from workers where id=$1 and token is not null and not paused and not local and not ack and seen>now()-interval '35 seconds'",
       [device],
     )
     if (!active.rowCount) return res.code(409).send()
@@ -42,7 +42,9 @@ export function registerFolders(server: FastifyInstance, sql: Pool, auth: (req: 
         resolve(answer)
       }
       const cancel = () => finish({ kind: 'error', error: 'unavailable' })
-      const timer = setTimeout(cancel, 9500)
+      // 0.3.0 replies after the native dialog closes (up to 50s). Newer workers reply immediately.
+      const legacyPicker = request.action === 'pick' && active.rows[0].version === '0.3.0'
+      const timer = setTimeout(cancel, legacyPicker ? 58000 : 9500)
       res.raw.once('close', cancel)
       pending.set(device, { job, sent: false, finish })
       deliver(device)

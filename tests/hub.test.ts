@@ -318,7 +318,7 @@ test(
     const setupCode = (await send('owner/invite', {}, session)).code
     const managed = await pair(url, setupCode)
     assert.deepEqual(managed.projects, [])
-    const poll = () =>
+    const poll = (version = 'desktop') =>
       send(
         'worker/poll',
         {
@@ -326,11 +326,37 @@ test(
           local: false,
           scanned: 0,
           issue: false,
-          version: 'desktop',
+          version,
           catalog: [{ kind: 'Folder', key: 'b'.repeat(64), label: 'Design files' }],
         },
         managed.token,
       )
+    // Legacy workers hold the request open for the entire native dialog.
+    await poll('0.3.0')
+    const picking = send('owner/browse', { device: managed.device, request: { action: 'pick' } }, session)
+    const job = await send('worker/folders', {}, managed.token)
+    assert.equal(job.request.action, 'pick')
+    await wait(10000)
+    const reply = {
+      kind: 'list',
+      items: [{ key: 'c'.repeat(64), label: 'Chosen', selectable: true }],
+      more: false,
+    }
+    const stop = new AbortController()
+    const polling = fetch(url + '/v1/worker/folders', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + managed.token, 'content-type': 'application/json' },
+      body: JSON.stringify({ answer: { id: job.id, reply } }),
+      signal: stop.signal,
+    }).catch((error) => {
+      if (!stop.signal.aborted) throw error
+    })
+    try {
+      assert.deepEqual(await picking, reply)
+    } finally {
+      stop.abort()
+      await polling
+    }
     await poll()
     await send('owner/rename', { id: managed.device, name: 'Studio Mac' }, session)
     const assign = { device: managed.device, project: p.id, source: 'b'.repeat(64), start: '2023-01-01' }
