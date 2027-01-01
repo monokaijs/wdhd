@@ -23,11 +23,13 @@ import {
   ListFilter,
   Timer,
   UserRound,
+  Sparkles,
   CalendarDays,
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { calendar, duration, total, palette, hour, day, type State } from '../../../packages/core/index'
 import type { HubData, Machine, Manual } from '../../../packages/core/hub'
+import { AIReports } from './ai-reports'
 import { FolderPicker } from './folder-picker'
 import { workerPackage } from './worker-package'
 import type { FolderRequest, FolderReply } from '../../../packages/core/folders'
@@ -50,6 +52,10 @@ async function api(route: string, token: string, body?: unknown, timeout?: numbe
     cache: 'no-store',
     signal: timeout ? AbortSignal.timeout(timeout) : undefined,
   })
+  if (!r.ok && route.startsWith('owner/ai') && [409, 422, 502].includes(r.status)) {
+    const data = await r.json().catch(() => ({}))
+    throw Error(data.error || 'AI request failed. Please try again.')
+  }
   if (!r.ok)
     throw Error(
       r.status === 401
@@ -351,7 +357,8 @@ export function Hub() {
   const [data, set] = useState<HubData>(),
     [error, tell] = useState(''),
     [token, auth] = useState(() => sessionStorage.getItem(session) || ''),
-    [tab, select] = useState<Page>('Overview'),
+    [tab, select] = useState<Page>(() => (location.hash === '#ai' ? 'AI reports' : 'Overview')),
+    [aiProject, chooseAIProject] = useState(''),
     [filter, filterBy] = useState(''),
     [saved, notify] = useState(false),
     [modal, show] = useState<Modal>(),
@@ -499,7 +506,14 @@ export function Hub() {
   const dateInput = (t: number) => format(t, "yyyy-MM-dd'T'HH:mm")
   const add = () => open('manual')
 
-  const go = (p: Page) => {
+  const go = (p: Page, projectId = '') => {
+    if (p === 'AI reports' || location.hash === '#ai')
+      history.replaceState(
+        null,
+        '',
+        location.pathname + location.search + (p === 'AI reports' ? '#ai' : ''),
+      )
+    chooseAIProject(projectId)
     select(p)
     scope('')
     filterBy('')
@@ -621,6 +635,11 @@ export function Hub() {
           {tab === 'Projects' && (
             <button title={'Sources for ' + p.name} onClick={() => open('sources', undefined, p.id)}>
               <FolderPlus /> Sources · {data.bindings.filter((b) => b.project === p.id).length}
+            </button>
+          )}
+          {(tab === 'Projects' || tab === 'Client reports') && (
+            <button title={'AI report for ' + p.name} onClick={() => go('AI reports', p.id)}>
+              <Sparkles /> AI report
             </button>
           )}
           <button
@@ -847,6 +866,13 @@ export function Hub() {
           )}
           {projectList}
         </>
+      )}
+      {tab === 'AI reports' && (
+        <AIReports
+          projects={data.projects}
+          initial={aiProject}
+          call={(route, body) => api('owner/' + route, token, body, 97000)}
+        />
       )}
       {tab === 'Account' && (
         <section className="wh-settings">

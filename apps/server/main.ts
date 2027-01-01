@@ -1,3 +1,4 @@
+import { registerAI } from './ai'
 import { registerAdmin } from './admin'
 import { registerHub, reports } from './hub'
 import { WebSocketServer, WebSocket } from 'ws'
@@ -66,6 +67,7 @@ server.addHook('onRequest', async (req, res) => {
 })
 const session = await registerAdmin(server, sql)
 await registerHub(server, sql, session)
+const hubAI = await registerAI(server, sql, process.env.HUB_AI_SECRET || key, project)
 const wake = new WebSocketServer({ noServer: true, maxPayload: 128 })
 server.server.on('upgrade', (req, socket, head) => {
   if (req.url !== '/v1/wake' || !owner(req)) {
@@ -146,12 +148,30 @@ server.post('/v1/owner/answer', async (req) => {
   await sql.query('update jobs set answer=$1 where id=$2 and claimed=$3', [v.answer, v.id, v.device])
   return { ok: true }
 })
-type Binding = { id: string; ai: Sync['ai']; channel: string; digest: string }
+type Binding = {
+  id: string
+  ai: Sync['ai']
+  channel: string
+  digest: string
+  profile?: unknown
+  controller?: string | null
+}
 async function ask(binding: Binding, question: string, thread = '') {
   const p = await project(binding.id),
     settings = { ...defaults, ...binding.ai }
   const payload = { report: facts(p), previousQuestions: remember(p.id, thread, question), question }
   try {
+    if (binding.profile && !binding.controller) {
+      const config = await hubAI()
+      if (config === null) return fallback(p)
+      if (config)
+        return await api(
+          { ...defaults, provider: config.provider, model: config.model },
+          config.key,
+          chatPrompt(defaults.chat),
+          JSON.stringify(payload),
+        )
+    }
     if (settings.provider === 'codex') {
       const { id } = (
         await sql.query('insert into jobs(project,payload) values($1,$2) returning id', [p.id, payload])

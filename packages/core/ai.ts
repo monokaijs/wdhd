@@ -19,6 +19,7 @@ export async function api(
     : { model: settings.model, instructions: system, input, store: false, max_output_tokens: 2500 }
   const r = await fetch(url, {
     method: system ? 'POST' : 'GET',
+    redirect: 'error',
     headers: { ...headers, 'content-type': 'application/json' },
     body: system ? JSON.stringify(body) : undefined,
     signal: AbortSignal.any([AbortSignal.timeout(90000), ...(signal ? [signal] : [])]),

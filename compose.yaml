@@ -21,6 +21,7 @@ services:
       FIRST_ADMIN_IP: ${FIRST_ADMIN_IP:-}
       OWNER_KEY: ${OWNER_KEY:?set a random owner key}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      HUB_AI_SECRET: ${HUB_AI_SECRET:-}
       HUB_AI_PROVIDER: ${HUB_AI_PROVIDER:-off}
       HUB_AI_MODEL: ${HUB_AI_MODEL:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}

@@ -15,6 +15,7 @@ import {
   Moon,
   PanelLeft,
   Search,
+  Sparkles,
   Sun,
   Tablet,
   UserRound,
@@ -28,6 +29,7 @@ export const pages = {
   'Manual work': Clock3,
   Workers: Monitor,
   'Client reports': Link2,
+  'AI reports': Sparkles,
   Account: UserRound,
 }
 export type Page = keyof typeof pages

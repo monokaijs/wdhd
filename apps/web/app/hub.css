@@ -909,3 +909,134 @@
   min-width: 0;
   width: 100%;
 }
+
+.wh-ai {
+  display: grid;
+  grid-template-columns: minmax(315px, 0.85fr) minmax(0, 1.25fr);
+  align-items: start;
+  gap: var(--gap);
+}
+.wh-ai section,
+.wh-ai form,
+.ai-draft,
+.ai-connection {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+.wh-ai section {
+  padding: 20px;
+}
+.wh-ai h3,
+.wh-ai p {
+  margin: 0;
+}
+.wh-ai label,
+.ai-connection {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.wh-ai :is(input:not([type='checkbox']), select) {
+  width: 100%;
+  min-height: 38px;
+  min-width: 0;
+}
+.wh-ai .ai-chat,
+.ai-privacy {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.wh-ai form {
+  margin-top: 0;
+}
+.wh-ai .ai-chat {
+  flex-direction: row;
+  margin-bottom: -8px;
+}
+.wh-ai input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.wh-ai small {
+  color: var(--muted);
+  line-height: 1.55;
+  font-size: 13px;
+}
+.ai-privacy {
+  align-items: flex-start;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.ai-privacy svg {
+  flex-shrink: 0;
+  color: var(--accent);
+  margin-top: 1px;
+}
+.ai-filters,
+.ai-model {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: end;
+}
+.ai-model button,
+.wh-ai .primary {
+  min-height: 38px;
+}
+.ai-state {
+  font-size: 12px;
+  font-weight: 550;
+  background: var(--hover);
+  color: var(--muted);
+  padding: 4px 9px;
+  border-radius: 20px;
+}
+.ai-state[data-connected='true'] {
+  background: var(--tint);
+  color: var(--accent);
+}
+.ai-empty,
+.ai-draft {
+  background: var(--base);
+  border-radius: 10px;
+  padding: 16px;
+}
+.ai-empty {
+  text-align: center;
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 32px 16px;
+}
+.ai-empty svg {
+  color: var(--accent);
+  margin-bottom: 5px;
+}
+.ai-draft [role='status'] {
+  white-space: pre-wrap;
+  line-height: 1.65;
+  user-select: text;
+}
+.wh-ai button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+@media (max-width: 1000px) {
+  .wh-ai {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 480px) {
+  .ai-filters,
+  .ai-model {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .wh-ai section {
+    padding: 14px;
+  }
+}
