@@ -42,7 +42,7 @@ export function registerFolders(server: FastifyInstance, sql: Pool, auth: (req: 
         resolve(answer)
       }
       const cancel = () => finish({ kind: 'error', error: 'unavailable' })
-      const timer = setTimeout(cancel, request.action === 'pick' ? 56000 : 9500)
+      const timer = setTimeout(cancel, 9500)
       res.raw.once('close', cancel)
       pending.set(device, { job, sent: false, finish })
       deliver(device)

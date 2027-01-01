@@ -89,7 +89,9 @@ test('browsing requires a local grant, rejects path injection and never lists fi
     items: [],
     more: false,
   })
-  const roots = await picker.handle({ action: 'pick' }, signal)
+  assert.deepEqual(await picker.handle({ action: 'pick' }, signal), { kind: 'picker', state: 'waiting' })
+  assert.deepEqual(await picker.handle({ action: 'status' }, signal), { kind: 'picker', state: 'ready' })
+  const roots = await picker.handle({ action: 'list' }, signal)
   assert.equal(roots.kind, 'list')
   if (roots.kind !== 'list') return
   assert.equal(roots.items[0].label, 'Work Items')
@@ -108,3 +110,52 @@ test('browsing requires a local grant, rejects path injection and never lists fi
   db.put('locations', [])
   assert.equal((await picker.handle({ action: 'select', key: folders.items[0].key }, signal)).kind, 'error')
 })
+
+test(
+  'an unanswered desktop dialog cannot block browsing or grant access after cancellation',
+  { timeout: 2500 },
+  async (t) => {
+    const { FolderBrowser, allowLocation } = await import('../apps/collector/folders')
+    const dir = mkdtempSync(join(realpathSync(tmpdir()), 'wdhd-cancel-'))
+    const profile = join(dir, 'profile'),
+      first = join(dir, 'First'),
+      late = join(dir, 'Late')
+    const db = new Storage(':memory:', randomBytes(32))
+    t.after(() => {
+      db.db.close()
+      rmSync(dir, { recursive: true, force: true })
+    })
+    for (const sub of [profile, first, late]) mkdirSync(sub)
+    allowLocation(db, profile, first)
+    const controller = new AbortController()
+    let close!: (value: string) => void
+    let dialogSignal: AbortSignal | undefined
+    let openings = 0
+    const picker = new FolderBrowser(db, profile, 'local', (signal) => {
+      openings++
+      dialogSignal = signal
+      return new Promise<string>((resolve) => {
+        close = resolve
+      })
+    })
+    for (const action of ['pick', 'pick', 'status'] as const) {
+      assert.deepEqual(await picker.handle({ action }, controller.signal), {
+        kind: 'picker',
+        state: 'waiting',
+      })
+    }
+    assert.equal(openings, 1)
+    const locations = await picker.handle({ action: 'list' }, controller.signal)
+    assert.equal(locations.kind, 'list')
+    if (locations.kind !== 'list') return
+    assert.equal(locations.items[0].label, 'First')
+    assert.deepEqual(await picker.handle({ action: 'cancel' }, controller.signal), {
+      kind: 'picker',
+      state: 'cancelled',
+    })
+    assert.ok(dialogSignal?.aborted)
+    close(late)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(db.get('locations'), [first])
+  },
+)

@@ -47,6 +47,7 @@ async function api(route: string, token: string, body?: unknown) {
     body: body ? JSON.stringify(body) : undefined,
     redirect: 'error',
     cache: 'no-store',
+    signal: route === 'owner/browse' ? AbortSignal.timeout(12500) : undefined,
   })
   if (!r.ok)
     throw Error(
@@ -71,7 +72,7 @@ export function RemoteDesk({ token }: { token: string }) {
 }
 
 const workerPackage =
-  'https://codeload.github.com/monokaijs/wdhd/tar.gz/0313c4d0fb77d220720afc94bb06b647f79fb797'
+  'https://codeload.github.com/monokaijs/wdhd/tar.gz/dcdc0211fe9364152eea1a46962d4a65f3ac859f'
 
 function PairCommand({ code }: { code: string }) {
   const [access, setAccess] = useState('')

@@ -518,7 +518,21 @@ test(
             await dialog.getByText('Browse folders', { exact: true }).click()
             const openFolder = (name: string) =>
               dialog.locator('.wh-folder-list').getByRole('button', { name, exact: true }).click()
+            await page.route('**/v1/owner/browse', async (route) => {
+              const { request } = route.request().postDataJSON()
+              if (request.action === 'pick' || request.action === 'status')
+                return route.fulfill({ json: { kind: 'picker', state: 'waiting' } })
+              return route.continue()
+            })
+            await dialog.getByText('Open folder picker on ', { exact: false }).click()
+            await dialog.getByText('Cancel picker').waitFor()
+            assert.match(
+              await dialog.locator('.wh-drive-access code').innerText(),
+              /USERPROFILE.*browse on/,
+            )
             await openFolder('workspace')
+            await dialog.getByText('Cancel picker').click()
+            await dialog.getByText('Cancel picker').waitFor({ state: 'hidden' })
             await dialog.locator('.wh-folder-list').getByText('Artwork').waitFor()
             if (process.env.BROWSE_SCREENSHOT)
               await dialog.screenshot({ path: process.env.BROWSE_SCREENSHOT })

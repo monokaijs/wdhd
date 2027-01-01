@@ -28,7 +28,7 @@ Optional customer chat for projects created in the hub uses HUB_AI_PROVIDER set 
 
 ### Browse a worker's folders
 
-**Workers → Browse folders** also lets you select a folder before creating a project. To grant another location, open **Locations** and choose **Choose a location**. A native directory dialog appears on the worker computer. That computer must have an interactive desktop session. On Linux the picker uses Zenity or KDialog. On a headless computer, run `node "$HOME/.wdhd/worker/worker.cjs" browse "/path/to/workspace"` there instead.
+**Workers → Browse folders** also lets you select a folder before creating a project. To grant another location, open **Locations** and choose **Open folder picker** on worker 0.3.1 or later. The window appears on the worker computer. You can still navigate existing folders or use **Cancel picker** while it is open. If no window appears, use **Browse drives without a popup** and copy the command for your terminal. Run it on the worker, then choose **Refresh drives**. This enables drive-wide folder browsing. That computer must have an interactive desktop session. On Linux the picker uses Zenity or KDialog. On a headless computer, run `node "$HOME/.wdhd/worker/worker.cjs" browse "/path/to/workspace"` there instead.
 
 The private owner dashboard receives directory names for the levels you visit. It does not list files or follow symbolic links. It skips hidden, protected and common build directories. Selecting a folder saves its name in the owner catalog. The client report does not include the catalog or directory listings. Keep the computer online and unpaused. The hub relays requests in memory, so the browser and worker need to reach the same hub process.
 

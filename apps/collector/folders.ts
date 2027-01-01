@@ -2,11 +2,13 @@ import path from 'node:path'
 import { homedir } from 'node:os'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { realpathSync, statSync } from 'node:fs'
 import { readdir, realpath, lstat } from 'node:fs/promises'
 import { createHmac } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
   folderJob,
+  type PickerState,
   type FolderItem,
   type FolderRequest,
   type FolderReply,
@@ -20,7 +22,7 @@ import { approve, catalog } from './sources'
 
 const run = promisify(execFile)
 export async function pickLocation(signal?: AbortSignal): Promise<string | undefined> {
-  const opts = { encoding: 'utf8' as const, timeout: 50000, windowsHide: true, signal }
+  const opts = { encoding: 'utf8' as const, timeout: 90000, signal }
   let result: string
   if (process.platform === 'win32') {
     const script = `Add-Type -AssemblyName System.Windows.Forms
@@ -28,8 +30,18 @@ export async function pickLocation(signal?: AbortSignal): Promise<string | undef
 $d = New-Object System.Windows.Forms.FolderBrowserDialog
 $d.Description = 'WDHD: Allow the owner dashboard to browse and select project folders inside this location'
 $d.ShowNewFolderButton = $false
-if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::WriteLine($d.SelectedPath) }
-$d.Dispose()`
+$owner = New-Object System.Windows.Forms.Form
+$owner.Text = 'WDHD — Choose a project location'
+$owner.StartPosition = 'CenterScreen'
+$owner.TopMost = $true
+try {
+  $owner.Show()
+  $owner.Activate()
+  if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::WriteLine($d.SelectedPath) }
+} finally {
+  $d.Dispose()
+  $owner.Dispose()
+}`
     result = (await run('powershell.exe', ['-NoProfile', '-STA', '-Command', script], opts)).stdout
   } else if (process.platform === 'darwin') {
     result = (
@@ -61,14 +73,11 @@ end try`,
 }
 
 export function allowLocation(store: Storage, home: string, input: string) {
-  const root = canonical(input)
-  if (
-    contains(root, canonical(homedir())) ||
-    contains(root, canonical(home)) ||
-    contains(canonical(home), root)
-  )
-    throw Error('Choose a project directory outside the worker profile.')
-  store.put('locations', [...new Set<string>([...(store.get('locations') || []), root])])
+  const root = realpathSync.native(input)
+  if (!statSync(root).isDirectory() || contains(canonical(home), root))
+    throw Error('Choose a directory outside the worker profile.')
+  const saved: string[] = store.get('locations') || []
+  store.put('locations', [root, ...saved.filter((item) => item !== root)])
 }
 
 async function drives() {
@@ -77,14 +86,22 @@ async function drives() {
   const script =
     '[System.IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady -and $_.DriveType -in @("Fixed","Removable") } | ForEach-Object { $_.Name }'
   const result = await run('powershell.exe', ['-NoProfile', '-Command', script], {
-    timeout: 6000,
+    timeout: 4500,
     windowsHide: true,
-  })
-  return [...roots, ...result.stdout.split(/\r?\n/).filter((v) => /^[A-Z]:\\$/i.test(v))]
+  }).catch(() => ({ stdout: '' }))
+  return [
+    ...new Set([
+      ...roots,
+      path.parse(roots[0]).root,
+      ...result.stdout.split(/\r?\n/).filter((v) => /^[A-Z]:\\$/i.test(v)),
+    ]),
+  ]
 }
 
 // The hub only receives opaque references for entries the worker has actually listed.
 export class FolderBrowser {
+  private dialog?: AbortController
+  private state: PickerState = 'cancelled'
   private paths = new Map<string, string>()
   private roots: string[] = []
   private permissions = ''
@@ -94,6 +111,31 @@ export class FolderBrowser {
     private secret: string,
     private pick = pickLocation,
   ) {}
+  private openPicker(signal: AbortSignal) {
+    if (this.dialog) return
+    const dialog = (this.dialog = new AbortController())
+    const cancel = AbortSignal.any([signal, dialog.signal, AbortSignal.timeout(91000)])
+    this.state = 'waiting'
+    void this.pick(cancel)
+      .then((dir) => {
+        if (cancel.aborted || !dir) {
+          this.state = 'cancelled'
+          return
+        }
+        try {
+          allowLocation(this.store, this.home, dir)
+          this.state = 'ready'
+        } catch {
+          this.state = 'denied'
+        }
+      })
+      .catch(() => {
+        this.state = dialog.signal.aborted || signal.aborted ? 'cancelled' : 'unavailable'
+      })
+      .finally(() => {
+        this.dialog = undefined
+      })
+  }
   private entry(dir: string, label: string): FolderItem | undefined {
     if (!offer.shape.label.safeParse(label).success || contains(this.home, dir)) return
     const key = createHmac('sha256', this.secret).update(dir).digest('hex')
@@ -108,11 +150,14 @@ export class FolderBrowser {
   async handle(req: FolderRequest, signal: AbortSignal): Promise<FolderReply> {
     try {
       signal.throwIfAborted()
-      if (req.action === 'pick') {
-        const dir = await this.pick(signal)
-        if (!dir || signal.aborted) return { kind: 'error', error: 'cancelled' }
-        allowLocation(this.store, this.home, dir)
-        req = { action: 'list' }
+      // A native dialog can outlive several hub requests. Never block the folder relay on it.
+      if (req.action === 'pick' || req.action === 'status' || req.action === 'cancel') {
+        if (req.action === 'pick') this.openPicker(signal)
+        if (req.action === 'cancel') {
+          this.dialog?.abort()
+          this.state = 'cancelled'
+        }
+        return { kind: 'picker', state: this.state }
       }
       const approved: { type: string; value: string }[] = this.store.get('approvals') || []
       const allowed: string[] = [
@@ -121,15 +166,15 @@ export class FolderBrowser {
       ]
       const whole = !!this.store.get('browseDrives')
       const permissions = JSON.stringify([allowed, whole])
-      if (permissions !== this.permissions) {
-        this.paths.clear()
+      if (permissions !== this.permissions || (whole && req.action === 'list' && !req.key && !req.page)) {
+        this.roots = [...new Set([...allowed, ...(whole ? await drives() : [])])]
         this.permissions = permissions
-        this.roots = []
+        for (const [key, dir] of this.paths)
+          if (!this.roots.some((root) => contains(root, dir))) this.paths.delete(key)
       }
       const offset = req.action === 'list' ? (req.page || 0) * 250 : 0
       const items: FolderItem[] = []
       if (!req.key) {
-        this.roots = [...new Set([...allowed, ...(whole ? await drives() : [])])]
         for (const dir of this.roots.slice(offset, offset + 250)) {
           const label =
             dir === homedir()
