@@ -1,0 +1,261 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { randomUUID, randomBytes } from 'node:crypto'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import {
+  mkdtempSync,
+  rmSync,
+  mkdirSync,
+  writeFileSync,
+  existsSync,
+  readFileSync,
+  realpathSync,
+  utimesSync,
+} from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { setTimeout as wait } from 'node:timers/promises'
+import { chromium } from 'playwright'
+import { hour, total, minute } from '../packages/core/index'
+import { Storage } from '../apps/collector/storage'
+import { Agent } from '../apps/collector/agent'
+import { pair } from '../apps/collector/connector'
+
+const database = process.env.WDHD_TEST_DB
+test(
+  'owner hub, standalone worker, client isolation and remote controls',
+  { skip: !database, timeout: 55000 },
+  async (t) => {
+    const key = randomBytes(32).toString('hex'),
+      url = 'http://127.0.0.1:18791'
+    const server = spawn(process.execPath, ['--import', 'tsx', 'apps/server/main.ts'], {
+      env: {
+        ...process.env,
+        PORT: '18791',
+        HOST: '127.0.0.1',
+        OWNER_KEY: key,
+        DATABASE_URL: database,
+        SLACK_BOT_TOKEN: '',
+        SLACK_APP_TOKEN: '',
+      },
+      stdio: ['ignore', 'pipe', 'inherit'],
+    })
+    t.after(() => server.kill())
+    await Promise.race([
+      once(server.stdout, 'data'),
+      once(server, 'exit').then(() => {
+        throw Error('Server exit')
+      }),
+    ])
+    async function send(route: string, body?: any, token = key, status = 200) {
+      const r = await fetch(url + '/v1/' + route, {
+        method: body ? 'POST' : 'GET',
+        headers: { Authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+        body: body ? JSON.stringify(body) : undefined,
+      })
+      assert.equal(r.status, status, route + ' failed (' + r.status + ')')
+      return r.status === 200 ? ((await r.json()) as any) : null
+    }
+    const session = (await send('login', {})).token
+    const p = {
+      id: randomUUID(),
+      name: 'Aurora ' + randomUUID().slice(0, 5),
+      zone: 'UTC',
+      color: '#79dcbf',
+    }
+    await send('owner/project', p, session)
+    const hub = () => send('owner/hub', undefined, session)
+    const invite = async (name: string) =>
+      (await send('owner/invite', { name, projects: [p.id] }, session)).code
+    const code = await invite('Desktop')
+    const first = await pair(url, code),
+      second = await pair(url, await invite('Notebook'))
+    await send('pair', { code }, '', 401)
+    await send('owner/hub', undefined, first.token, 401)
+    const now = Date.now(),
+      start = now - 4 * hour
+    const sync = (token: string, start: number, id = p.id, status = 200) =>
+      send(
+        'worker/sync',
+        {
+          report: {
+            ...p,
+            id,
+            updates: [],
+            sessions: [
+              {
+                id: randomUUID(),
+                start,
+                end: start + 2 * hour,
+                source: 'Files',
+                confidence: 'high',
+                kind: 'measured',
+              },
+            ],
+          },
+          rev: 1,
+        },
+        token,
+        status,
+      )
+    await sync(first.token, start, randomUUID(), 403)
+    await sync(first.token, start)
+    await sync(second.token, start + hour)
+    const get = async () => (await hub()).projects.find((v: any) => v.id === p.id)
+    assert.equal(total((await get()).sessions), 3 * hour)
+    const entry = {
+      project: p.id,
+      id: randomUUID(),
+      description: 'Confidential client workshop',
+      start: now - hour,
+      end: now,
+      shared: false,
+    }
+    await send('owner/manual', entry, session)
+    const share = await send('owner/share', { id: p.id, mode: 'public', passcode: '' }, session)
+    const client = () => send('report', share, '')
+    assert.equal(total((await get()).sessions), 4 * hour)
+    assert.equal(total((await client()).sessions), 3 * hour)
+    assert.ok(!JSON.stringify(await client()).includes(entry.description))
+    const desk = await send('owner/display', { names: false, enabled: true, zone: 'UTC' }, session)
+    const monitor = await send('display', undefined, desk.token)
+    assert.ok(!JSON.stringify(monitor).includes(entry.description))
+    assert.ok(!JSON.stringify(monitor).includes(p.name))
+    await send('owner/hub', undefined, desk.token, 401)
+    await send('owner/manual', { ...entry, shared: true }, session)
+    assert.equal(total((await client()).sessions), 4 * hour)
+    assert.ok(JSON.stringify(await client()).includes(entry.description))
+    await send('owner/remove-entry', { id: entry.id }, session)
+    assert.equal(total((await get()).sessions), 3 * hour)
+    const ctrl = (action: string) => send('owner/control', { id: first.device, action }, session)
+    const db = new Storage(':memory:', randomBytes(32))
+    db.put('connection', first)
+    const a = new Agent(db, '')
+    await ctrl('pause')
+    await a.connector.poll()
+    assert.equal(a.paused, true)
+    await sync(first.token, start, p.id, 403)
+    await a.setPause(true, false)
+    await ctrl('resume')
+    await a.connector.poll()
+    assert.equal(a.paused, true)
+    a.setPause(false, false)
+    assert.equal(a.paused, false)
+    await ctrl('revoke')
+    await a.connector.poll()
+    assert.equal(a.connector.status?.revoked, true)
+    await sync(first.token, start, p.id, 403)
+    db.db.close()
+    await send('owner/display', { names: false, enabled: false, zone: 'UTC' }, session)
+    await send('display', undefined, desk.token, 401)
+    if (existsSync('out/wdhd-worker.cjs')) {
+      const workerDownload = await fetch(url + '/v1/owner/download', {
+        headers: { Authorization: 'Bearer ' + session },
+      })
+      assert.deepEqual(Buffer.from(await workerDownload.arrayBuffer()), readFileSync('out/wdhd-worker.cjs'))
+      const folder = mkdtempSync(join(realpathSync(tmpdir()), 'wdhd-standalone'))
+      t.after(() => rmSync(folder, { recursive: true, force: true }))
+      const env = { ...process.env, WDHD_HOME: folder }
+      const cmd = spawn(process.execPath, ['out/wdhd-worker.cjs', 'pair', url], {
+        env,
+        stdio: ['pipe', 'pipe', 'inherit'],
+      })
+      const exit = once(cmd, 'exit')
+      cmd.stdin.end((await invite('Lab worker')) + '\n')
+      assert.equal((await exit)[0], 0)
+      const path = join(folder, 'projects.json')
+      const config = JSON.parse(readFileSync(path, 'utf8'))
+      const root = join(folder, 'source')
+      mkdirSync(root)
+      const file = join(root, 'notes.txt')
+      writeFileSync(file, 'local private information')
+      const last = new Date(Date.now() - minute)
+      utimesSync(file, last, last)
+      config[0].root = root
+      config[0].start = '2023-01-01'
+      writeFileSync(path, JSON.stringify(config))
+      const worker = spawn(process.execPath, ['out/wdhd-worker.cjs', 'start'], {
+        env,
+        stdio: ['ignore', 'pipe', 'inherit'],
+      })
+      t.after(() => worker.kill())
+      for (let i = 0; i < 55; i++) {
+        if ((await get()).updates.length) break
+        await wait(300)
+      }
+      assert.ok((await get()).updates.length)
+      assert.ok(!JSON.stringify(await get()).includes('local private information'))
+    }
+    const liveAt = Date.now()
+    const title = 'Review checkout flow'
+    await send(
+      'worker/sync',
+      {
+        report: {
+          ...p,
+          updates: [{ id: randomUUID(), title, text: 'private work notes', type: 'Work', at: liveAt }],
+          sessions: [
+            {
+              id: randomUUID(),
+              start: liveAt - 10 * minute,
+              end: liveAt,
+              source: 'Files',
+              confidence: 'high',
+              kind: 'measured',
+            },
+          ],
+        },
+        rev: 2,
+      },
+      second.token,
+    )
+    for (const [names, titles] of [
+      [true, false],
+      [false, true],
+      [true, true],
+    ]) {
+      const link = await send('owner/display', { names, titles, enabled: true, zone: 'UTC' }, session)
+      const feed = await send('display', undefined, link.token)
+      assert.equal(feed.latest.title, names && titles ? title : undefined)
+      assert.doesNotMatch(JSON.stringify(feed), /private work notes/)
+    }
+    if (process.env.BROWSER_TEST) {
+      const b = await chromium.launch({ channel: 'chrome' })
+      t.after(() => b.close())
+      const page = await b.newPage({ viewport: { width: 1180, height: 820 } })
+      page.setDefaultTimeout(6000)
+      page.on('pageerror', (e) => console.log(e.message))
+      await page.goto(url)
+      await page.getByLabel('Owner key').fill(key)
+      await page.getByText('Sign in', { exact: true }).click()
+      await page.getByText('Combined activity').waitFor()
+      await page.getByLabel('Source computer').selectOption(first.device)
+      await page.getByLabel('Source computer').selectOption('')
+      await wait(600)
+      if (process.env.HUB_SCREENSHOT) await page.screenshot({ path: process.env.HUB_SCREENSHOT })
+      await page.getByRole('button', { name: 'Workers', exact: true }).click()
+      await page.getByRole('button', { name: 'Pair computer', exact: true }).click()
+      await page.getByLabel('Computer name').fill('New browser worker')
+      await page.getByLabel(p.name).check()
+      await page.getByText('Generate code').click()
+      await page.getByText('Copy', { exact: true }).waitFor()
+      await page.getByTitle('Close').click()
+      await page.setViewportSize({ width: 820, height: 1180 })
+      await page.getByText('Manual work', { exact: true }).first().click()
+      await page.getByText('Log work').click()
+      await page.getByLabel('What did you do?').fill('Physical site visit')
+      await page.getByText('Save entry').click()
+      await page.getByText('Physical site visit').first().waitFor()
+      await page.getByTitle('Tablet display').click()
+      await page.getByLabel('Include project names').check()
+      await page.getByLabel('Include current work titles').check()
+      await page.getByText('Generate display link').click()
+      const link = await page.locator('code').textContent()
+      await page.goto(link!)
+      await page.locator('.ds-board').waitFor()
+    }
+    await send('owner/logout', {}, session)
+    await send('owner/hub', undefined, session, 401)
+  },
+)

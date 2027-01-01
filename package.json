@@ -1,0 +1,60 @@
+{
+  "name": "wdhd",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.16"
+  },
+  "scripts": {
+    "dev": "pnpm build && node scripts/display.mjs && node --import tsx apps/collector/main.ts --preview",
+    "desktop": "tauri dev",
+    "package": "tauri build",
+    "prepare:desktop": "pnpm build && node scripts/sidecar.mjs",
+    "server": "tsx apps/server/main.ts",
+    "build": "next build apps/web --webpack",
+    "check": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
+    "format": "prettier --write \"apps/{collector,server}/**/*.ts\" \"apps/web/app/**/*.{tsx,css}\" \"packages/**/*.ts\" \"tests/*.ts\" \"scripts/*.mjs\" \"integrations/**/*.cjs\"",
+    "worker": "tsx apps/collector/worker.ts",
+    "build:worker": "node scripts/worker.mjs"
+  },
+  "dependencies": {
+    "@date-fns/tz": "^1.5.0",
+    "@fastify/rate-limit": "^11.3.1",
+    "@fastify/static": "^11.0.0",
+    "@fontsource-variable/inter": "^6.0.2",
+    "@fontsource-variable/manrope": "^6.0.0",
+    "@slack/bolt": "^5.2.1",
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@tauri-apps/plugin-opener": "^2.7.3",
+    "chokidar": "^4.0.3",
+    "date-fns": "^4.4.0",
+    "echarts": "^6.1.0",
+    "fastify": "^5.12.10",
+    "lucide-react": "^1.98.0",
+    "next": "^16.5.3",
+    "pg": "^8.23.1",
+    "qrcode.react": "^4.2.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "ws": "^8.23.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.5",
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/ws": "^8.18.2",
+    "esbuild": "^0.28.2",
+    "playwright": "^1.66.1",
+    "prettier": "^3.10.3",
+    "tailwindcss": "^4.3.5",
+    "tsx": "^4.23.18",
+    "typescript": "^5.9.3"
+  },
+  "packageManager": "pnpm@12.26.0"
+}

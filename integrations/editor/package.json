@@ -1,0 +1,4 @@
+{
+ "name":"wdhd-tracker","displayName":"WDHD project signals","version":"0.1.0","publisher":"wdhd",
+ "engines":{"vscode":"^1.85.0"},"activationEvents":["onStartupFinished"],"main":"./index.cjs","extensionKind":["ui"]
+}

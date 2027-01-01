@@ -1,0 +1,26 @@
+node_modules
+.next
+out
+target/
+.env*
+!.env.example
+*.db*
+*.log
+.DS_Store
+src-tauri/resources
+src-tauri/gen
+*.tsbuildinfo
+
+src-tauri/icons/ios
+src-tauri/icons/android
+apps/web/next-env.d.ts
+*.vsix
+
+# Local release credentials
+*.p12
+*.pfx
+*.p8
+*.key
+*.key.pub
+*.pem
+*.keychain-db

@@ -1,0 +1,120 @@
+.hub,
+.hub-login {
+  font-family: DeskSans, sans-serif;
+  --accent: #b9f2d7;
+  --panel: #18191b;
+}
+.hub {
+  max-width: 1320px;
+  margin: auto;
+}
+.hub-login section {
+  max-width: 400px;
+}
+.hub-login h2 {
+  margin: 22px 0 8px;
+}
+.hub h1,
+.hub h2,
+.hub h3,
+.hub-login h2 {
+  font-family: inherit;
+  font-weight: 600;
+}
+.hub header {
+  font-size: 16px;
+}
+.hub header svg {
+  color: var(--accent);
+}
+.hub nav {
+  gap: 4px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 12px;
+}
+.hub nav button {
+  background: none;
+  border: none;
+  color: var(--muted);
+  min-height: 42px;
+}
+.hub nav button[aria-pressed='true'] {
+  background: #2b2c30;
+  color: var(--text);
+}
+.hub-line {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.hub-line:last-child {
+  border: none;
+}
+.hub-line small {
+  display: block;
+  margin-top: 3px;
+}
+.hub-line p {
+  margin: 3px 0;
+  color: #b9babe;
+}
+.hub-result {
+  display: grid;
+  gap: 12px;
+  margin-top: 20px;
+  overflow-wrap: anywhere;
+}
+.hub-result code {
+  background: var(--base);
+  padding: 14px;
+  border-radius: 10px;
+  word-break: break-all;
+}
+.hub .split {
+  grid-template-columns: minmax(0, 1.6fr) minmax(290px, 1fr);
+}
+@media (max-width: 620px) {
+  .hub header button span,
+  .hub nav svg {
+    display: none;
+  }
+  .hub nav {
+    justify-content: space-between;
+  }
+  .hub nav button {
+    padding: 8px;
+  }
+  .hub .hub-line {
+    gap: 7px;
+  }
+  .hub-line > .grow {
+    min-width: 120px;
+  }
+  .hub-line > span {
+    white-space: nowrap;
+  }
+  .hub .hub-line button {
+    padding: 10px;
+  }
+  .hub .content {
+    padding: 16px;
+  }
+  .hub .overlay section {
+    width: 94vw;
+  }
+}
+.hub-scope {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+.hub-scope select {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

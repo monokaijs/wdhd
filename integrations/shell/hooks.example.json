@@ -1,0 +1,10 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {"hooks": [{"type": "command", "command": "node \"/absolute/path/to/integrations/shell/signal.cjs\" codex"}]}
+    ],
+    "Stop": [
+      {"hooks": [{"type": "command", "command": "node \"/absolute/path/to/integrations/shell/signal.cjs\" codex"}]}
+    ]
+  }
+}

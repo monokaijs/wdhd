@@ -1,0 +1,36 @@
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set a hex database password}
+    volumes: [database:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U postgres]
+      interval: 5s
+      retries: 12
+  server:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db/postgres
+      PUBLIC_URL: https://${DOMAIN}
+      OWNER_KEY: ${OWNER_KEY:?set a random owner key}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      HUB_AI_PROVIDER: ${HUB_AI_PROVIDER:-off}
+      HUB_AI_MODEL: ${HUB_AI_MODEL:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN:-}
+      SLACK_APP_TOKEN: ${SLACK_APP_TOKEN:-}
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["443:443","80:80"]
+    command: ["caddy","reverse-proxy","--from","${DOMAIN:?set your domain}","--to","server:8787"]
+    volumes: [certs:/data]
+volumes:
+  database:
+  certs:
