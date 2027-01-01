@@ -56,11 +56,15 @@ export function FolderPicker({
   machine,
   request,
   onSelect,
+  tracking,
+  disabled,
   back,
 }: {
   machine: Machine
   request: (req: FolderRequest) => Promise<FolderReply>
-  onSelect: (item: Offer) => Promise<void>
+  onSelect: (item: Offer) => Promise<void | string>
+  tracking?: React.ReactNode
+  disabled?: boolean
   back?: () => void
 }) {
   const [trail, setTrail] = useState<FolderItem[]>([])
@@ -113,7 +117,7 @@ export function FolderPicker({
         setWaiting(r.state === 'waiting')
         if (r.state === 'ready') setRefreshAfterPick(true)
         else if (r.state === 'denied' || r.state === 'unavailable')
-          setError('The computer could not open this location. Use the drive command below.')
+          setError('The computer could not open this location. See Enable drive browsing.')
       } else if (r.kind === 'error') {
         setError(
           {
@@ -125,8 +129,10 @@ export function FolderPicker({
             busy: 'A folder request is already open. Try again in a moment.',
           }[r.error],
         )
-      } else if (r.kind === 'selected') await onSelect(r.source)
-      else {
+      } else if (r.kind === 'selected') {
+        const message = await onSelect(r.source)
+        if (message) setError(message)
+      } else {
         setItems((old) => (index ? [...old, ...r.items] : r.items))
         setTrail(path)
         setMore(r.more)
@@ -291,14 +297,15 @@ export function FolderPicker({
             </div>
           )}
           {error && <small role="alert">{error}</small>}
+          {current?.selectable && tracking}
           {current?.selectable && (
             <button
               type="button"
               className="primary"
-              disabled={!!pending}
+              disabled={!!pending || disabled}
               onClick={() => void load(trail, 'select')}
             >
-              <FolderOpen /> Select this folder
+              <FolderOpen /> {tracking ? 'Add this folder' : 'Select this folder'}
             </button>
           )}
           {waiting ? (
@@ -316,7 +323,7 @@ export function FolderPicker({
               </button>
             )
           )}
-          {!current && (!items.length || waiting || error) ? (
+          {!current && !canPick && !items.length && !pending ? (
             <DriveAccess name={machine.name} refresh={() => void load([])} />
           ) : (
             !current && (
@@ -326,7 +333,7 @@ export function FolderPicker({
               </details>
             )
           )}
-          {current && (
+          {current && !tracking && (
             <small>
               Open a subfolder or select this folder. Tracking begins after you add it to a project.
             </small>

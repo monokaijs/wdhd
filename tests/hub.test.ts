@@ -400,20 +400,23 @@ test(
       const command = await dialog.locator('.wh-pair code').innerText()
       assert.match(
         command,
-        /^npx --yes --node-options=--disable-warning=ExperimentalWarning https:\/\/codeload\.github\.com\/monokaijs\/wdhd\/tar\.gz\/[a-f0-9]{40} install http:\/\/127\.0\.0\.1:18791 [a-f0-9]{20}$/,
+        /^npx --yes --node-options=--disable-warning=ExperimentalWarning https:\/\/codeload\.github\.com\/monokaijs\/wdhd\/tar\.gz\/[a-f0-9]{40} install http:\/\/127\.0\.0\.1:18791 [a-f0-9]{20} --browse$/,
       )
       const code = await dialog.locator('details code').textContent()
-      assert.ok(code && command.endsWith(' ' + code))
+      assert.ok(code && command.endsWith(' ' + code + ' --browse'))
       await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
       await dialog.getByRole('button', { name: 'Copy install command' }).click()
       await dialog.getByText('Copied', { exact: true }).waitFor()
       assert.equal(await page.evaluate(() => navigator.clipboard.readText()), command)
       await dialog.getByLabel('Folder access').selectOption({ label: 'Pick a location during install' })
-      assert.equal(await dialog.locator('.wh-pair code').innerText(), command + ' --pick')
+      assert.equal(
+        await dialog.locator('.wh-pair code').innerText(),
+        command.replace(' --browse', ' --pick'),
+      )
       await dialog
         .getByLabel('Folder access')
         .selectOption({ label: 'Browse local drives from the dashboard' })
-      assert.equal(await dialog.locator('.wh-pair code').innerText(), command + ' --browse')
+      assert.equal(await dialog.locator('.wh-pair code').innerText(), command)
       await send('pair', { code, host: 'New laptop' }, '')
       await dialog.getByText('New laptop paired').waitFor()
       await dialog.getByText('Open Projects').click()
@@ -526,6 +529,7 @@ test(
             })
             await dialog.getByText('Open folder picker on ', { exact: false }).click()
             await dialog.getByText('Cancel picker').waitFor()
+            await dialog.getByText('Enable drive browsing').click()
             assert.match(
               await dialog.locator('.wh-drive-access code').innerText(),
               /USERPROFILE.*browse on/,
@@ -547,14 +551,9 @@ test(
               await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
               true,
             )
-            await dialog.getByText('Select this folder', { exact: true }).click()
-            await dialog.getByLabel('Folder or repository').waitFor()
-            assert.match(
-              await dialog.locator('select option:checked').last().innerText(),
-              /Presentation drafts/,
-            )
+            await dialog.getByText('Tracking options', { exact: false }).click()
             await dialog.getByLabel('Track from').fill('2023-01-01')
-            await dialog.getByRole('button', { name: 'Add source' }).click()
+            await dialog.getByRole('button', { name: 'Add this folder' }).click()
             await dialog.getByTitle('Remove Presentation drafts').waitFor()
           } finally {
             await browser.close()

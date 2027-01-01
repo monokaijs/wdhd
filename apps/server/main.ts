@@ -61,7 +61,7 @@ const owner = (req: any) =>
 const legacyRoutes = new Set(['sync', 'claim', 'answer', 'share'].map((op) => '/v1/owner/' + op))
 server.addHook('onRequest', async (req, res) => {
   const route = req.routeOptions.url
-  if (route?.startsWith('/v1/owner/') && !session(req) && !(legacyRoutes.has(route) && owner(req)))
+  if (route?.startsWith('/v1/owner/') && !(legacyRoutes.has(route) && owner(req)) && !(await session(req)))
     return res.code(401).send({ error: 'Unauthorized' })
 })
 const session = await registerAdmin(server, sql)

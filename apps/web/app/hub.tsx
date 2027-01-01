@@ -75,7 +75,7 @@ const workerPackage =
   'https://codeload.github.com/monokaijs/wdhd/tar.gz/dcdc0211fe9364152eea1a46962d4a65f3ac859f'
 
 function PairCommand({ code }: { code: string }) {
-  const [access, setAccess] = useState('')
+  const [access, setAccess] = useState(' --browse')
   const [status, setStatus] = useState('')
   const origin = location.origin
   if (!/^https:\/\/[a-z0-9.:[\]-]+$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin))
@@ -98,7 +98,7 @@ function PairCommand({ code }: { code: string }) {
             setStatus('')
           }}
         >
-          <option value="">Choose later</option>
+          <option value="">No new folder access</option>
           <option value=" --pick">Pick a location during install</option>
           <option value=" --browse">Browse local drives from the dashboard</option>
         </select>
@@ -140,17 +140,14 @@ function ProjectSources({
   busy,
   submit,
   browse,
-  refresh,
 }: {
   browse: (device: string, request: FolderRequest) => Promise<FolderReply>
-  refresh: () => Promise<void>
   data: HubData
   id: string
   busy: boolean
-  submit: (route: string, body: unknown) => Promise<void>
+  submit: (route: string, body: unknown) => Promise<boolean>
 }) {
-  const [browsing, setBrowsing] = useState(false),
-    [note, setNote] = useState('')
+  const [browsing, setBrowsing] = useState<boolean>()
   const [device, setDevice] = useState(''),
     [key, setKey] = useState('')
   const machines = data.machines.filter((m) => !m.revoked)
@@ -161,29 +158,62 @@ function ProjectSources({
     machines.find((m) => m.id === device) || machines.find((m) => available(m).length) || machines[0]
   const options = machine ? available(machine) : []
   const choice = options.find((c) => c.key === key) || options[0]
-  if (browsing && machine)
+  const today = day(Date.now(), data.projects.find((p) => p.id === id)!.zone)
+  const [start, setStart] = useState(today)
+  const [exclude, setExclude] = useState('')
+  if (
+    machine &&
+    (browsing ?? (machines.length === 1 && machine.version !== 'desktop' && !choice && !attached.length))
+  )
     return (
       <FolderPicker
         key={machine.id}
         machine={machine}
         request={(request) => browse(machine.id, request)}
         back={() => setBrowsing(false)}
+        tracking={
+          <details>
+            <summary>Tracking options · {start === today ? 'From today' : start}</summary>
+            <label>
+              Track from
+              <input
+                type="date"
+                required
+                max={today}
+                value={start}
+                onChange={(e) => setStart(e.target.value)}
+              />
+            </label>
+            <label>
+              Exclude paths containing
+              <input
+                maxLength={2000}
+                value={exclude}
+                onChange={(e) => setExclude(e.target.value)}
+                placeholder="optional, comma-separated"
+              />
+            </label>
+          </details>
+        }
+        disabled={busy || !start || start > today}
         onSelect={async (source) => {
-          await refresh()
           const bound = data.bindings.find((b) => b.device === machine.id && b.source === source.key)
-          setNote(
-            bound
-              ? 'That folder is already attached to ' +
-                  data.projects.find((p) => p.id === bound.project)?.name +
-                  '.'
-              : '',
-          )
-          setKey(source.key)
-          setBrowsing(false)
+          if (bound)
+            return (
+              'Already attached to ' +
+              (data.projects.find((p) => p.id === bound.project)?.name || 'another project') +
+              '.'
+            )
+          if (
+            await submit('source', { device: machine.id, project: id, source: source.key, start, exclude })
+          ) {
+            setBrowsing(false)
+            setStart(today)
+            setExclude('')
+          }
         }}
       />
     )
-  const today = day(Date.now(), data.projects.find((p) => p.id === id)!.zone)
   return (
     <div className="wh-sources">
       {attached.map((b) => {
@@ -230,23 +260,27 @@ function ProjectSources({
             })
           }}
         >
-          <label>
-            Computer
-            <select
-              value={machine.id}
-              onChange={(e) => {
-                setDevice(e.target.value)
-                setNote('')
-                setKey('')
-              }}
-            >
-              {machines.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name} · {online(m) ? 'Online' : 'Offline'}
-                </option>
-              ))}
-            </select>
-          </label>
+          {machines.length > 1 && (
+            <label>
+              Computer
+              <select
+                value={machine.id}
+                onChange={(e) => {
+                  setDevice(e.target.value)
+                  setBrowsing(false)
+                  setStart(today)
+                  setExclude('')
+                  setKey('')
+                }}
+              >
+                {machines.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name} · {online(m) ? 'Online' : 'Offline'}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {machine.version !== 'desktop' && (
             <button
               type="button"
@@ -258,7 +292,6 @@ function ProjectSources({
               <FolderPlus /> Browse folders
             </button>
           )}
-          {note && <small role="status">{note}</small>}
           {choice ? (
             <>
               <label>
@@ -419,8 +452,10 @@ export function Hub() {
         generated(location.origin + (route === 'display' ? '/#display/' : '/#report/') + r.token)
       else if (route !== 'source' && route !== 'remove-source') show(undefined)
       await refresh()
+      return true
     } catch (e: any) {
       tell(e.message)
+      return false
     } finally {
       wait(false)
     }
@@ -1072,14 +1107,7 @@ export function Hub() {
                 )
               )
             ) : modal === 'sources' ? (
-              <ProjectSources
-                data={data}
-                id={target}
-                busy={busy}
-                submit={submit}
-                browse={browse}
-                refresh={refresh}
-              />
+              <ProjectSources data={data} id={target} busy={busy} submit={submit} browse={browse} />
             ) : paired ? (
               <div className="hub-result">
                 <strong role="status">

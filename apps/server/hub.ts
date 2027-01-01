@@ -59,7 +59,7 @@ export async function reports(sql: Pool, id?: string, personal = false) {
 export async function registerHub(
   server: FastifyInstance,
   sql: Pool,
-  session: (req: FastifyRequest) => { username: string } | undefined,
+  session: (req: FastifyRequest) => Promise<{ username: string } | undefined>,
 ) {
   await sql.query(`
  ALTER TABLE projects ADD COLUMN IF NOT EXISTS profile jsonb;
@@ -121,7 +121,7 @@ export async function registerHub(
         ]),
       ]
     return {
-      username: session(req)?.username,
+      username: (await session(req))?.username,
       projects,
       machines,
       manual,
